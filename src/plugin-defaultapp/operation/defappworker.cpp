@@ -5,7 +5,8 @@
 
 #include "defappmodel.h"
 
-#include <QProcess>
+#include <DConfig>
+
 #include <QDBusPendingCall>
 #include <QDBusPendingCallWatcher>
 #include <QDebug>
@@ -21,13 +22,13 @@
 
 Q_LOGGING_CATEGORY(DdcDefaultWorker, "dcc-default-worker")
 
-const QString TerminalGSetting = QStringLiteral("com.deepin.desktop.default-applications.terminal");
-
 DefAppWorker::DefAppWorker(DefAppModel *model, QObject *parent)
     : QObject(parent)
     , m_defAppModel(model)
     , m_dbusManager(new MimeDBusProxy(this))
     , m_debounceTimer(new QTimer(this))
+    , m_terminalConfig(Dtk::Core::DConfig::create(
+              "org.deepin.dde.daemon", "org.deepin.dde.daemon.terminal", QString(), this))
 {
     m_stringToCategory.insert("Browser", Browser);
     m_stringToCategory.insert("Mail", Mail);
@@ -43,6 +44,19 @@ DefAppWorker::DefAppWorker(DefAppModel *model, QObject *parent)
     connect(m_dbusManager, &MimeDBusProxy::Change, this, [this]() {
         m_debounceTimer->start();
     });
+
+    if (!m_terminalConfig || !m_terminalConfig->isValid()) {
+        qCWarning(DdcDefaultWorker) << "terminal dconfig unavailable";
+    } else {
+        connect(m_terminalConfig,
+                &Dtk::Core::DConfig::valueChanged,
+                this,
+                [this](const QString &key) {
+                    if (key == QLatin1String("app-id")) {
+                        onGetListApps();
+                    }
+                });
+    }
 
     m_userLocalPath = QDir::homePath() + "/.local/share/applications/";
 
@@ -94,18 +108,6 @@ void DefAppWorker::onSetDefaultApp(const QString &category, const App &item)
     }
 }
 
-bool DefAppWorker::executeGsettingsCommand(const QStringList &args, const QString &errorMessage)
-{
-    QProcess process;
-    process.start("gsettings", args);
-    process.waitForStarted();
-    if (!process.waitForFinished(5000)) {
-        qCWarning(DdcDefaultWorker) << errorMessage << process.errorString();
-        return false;
-    }
-    return true;
-}
-
 void DefAppWorker::onSetDefaultTerminal(const App &item)
 {
     Category *defaultTerminalCategory = getCategory("Terminal");
@@ -113,22 +115,20 @@ void DefAppWorker::onSetDefaultTerminal(const App &item)
         qCWarning(DdcDefaultWorker) << "Failed to get Terminal category";
         return;
     }
-
-    // Set app-id
-    if (!executeGsettingsCommand({"set", TerminalGSetting, "app-id", item.Id}, 
-                               "Failed to set terminal app-id:")) {
+    if (!m_terminalConfig || !m_terminalConfig->isValid()) {
+        qCWarning(DdcDefaultWorker) << "Terminal dconfig unavailable";
         return;
     }
 
-    // Set exec command
-    QString execCommand = QStringLiteral("gdbus call --session --dest org.desktopspec.ApplicationManager1 "
-                                       "--object-path '%1' --method org.desktopspec.ApplicationManager1.Application.Launch "
-                                       "'' [] {}").arg(item.dbusPath);
-    
-    if (!executeGsettingsCommand({"set", TerminalGSetting, "exec", execCommand},
-                               "Failed to set terminal exec:")) {
-        return;
-    }
+    // 用 DConfig 直写，并通过 valueChanged 感知双实例（界面进程/数据进程）的写入。
+    m_terminalConfig->setValue(QStringLiteral("app-id"), item.Id);
+
+    const QString execCommand = QStringLiteral(
+            "gdbus call --session --dest org.desktopspec.ApplicationManager1 "
+            "--object-path '%1' --method org.desktopspec.ApplicationManager1.Application.Launch "
+            "'' [] {}")
+            .arg(item.dbusPath);
+    m_terminalConfig->setValue(QStringLiteral("exec"), execCommand);
 
     defaultTerminalCategory->setDefault(item);
     qCInfo(DdcDefaultWorker) << "Successfully set default terminal to:" << item.Id;
@@ -298,13 +298,11 @@ void DefAppWorker::getManagerObjectFinished(QDBusPendingCallWatcher *call)
     }
     category->setCategory("Terminal");
 
-    QProcess process;
-    process.start("gsettings", {"get", TerminalGSetting, "app-id"});
-    if (!process.waitForFinished(5000)) {
-        qCWarning(DdcDefaultWorker) << "Failed to get terminal app-id:" << process.errorString();
+    if (!m_terminalConfig || !m_terminalConfig->isValid()) {
+        qCWarning(DdcDefaultWorker) << "Terminal dconfig unavailable";
         return;
     }
-    QString id = process.readAllStandardOutput().trimmed().replace("\"", "");
+    QString id = m_terminalConfig->value(QStringLiteral("app-id")).toString().trimmed();
     if (id.isEmpty()) {
         qCWarning(DdcDefaultWorker) << "Got empty terminal app-id";
         return;

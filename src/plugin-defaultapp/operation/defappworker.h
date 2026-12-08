@@ -14,6 +14,10 @@
 #include "mimedbusproxy.h"
 #include "category.h"
 
+namespace Dtk::Core {
+class DConfig;
+}
+
 
 class QFileInfo;
 class QTimer;
@@ -58,13 +62,13 @@ private:
     QMap<QString, DefaultAppsCategory> m_stringToCategory;
     QString m_userLocalPath;
     QTimer *m_debounceTimer;  // 防抖定时器
+    // 默认终端配置：DConfig 直读写，并通过 valueChanged 感知双实例的写入
+    Dtk::Core::DConfig *m_terminalConfig = nullptr;
 
 private:
     const QString getTypeByCategory(const DefAppWorker::DefaultAppsCategory &category);
     const QStringList getTypeListByCategory(const DefAppWorker::DefaultAppsCategory &category);
     Category* getCategory(const QString &mime) const;
-    // QGSettings *m_defaultTerminal;
-    bool executeGsettingsCommand(const QStringList &args, const QString &errorMessage);
 };
 
 #endif // DEFAPPWORKER_H

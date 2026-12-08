@@ -11,6 +11,7 @@ add_library(${DefaultApp_Name} MODULE
 set(DefaultApp_Libraries
     ${DCC_FRAME_Library}
     ${QT_NS}::DBus
+    ${DTK_NS}::Core
 )
 
 target_link_libraries(${DefaultApp_Name} PRIVATE
