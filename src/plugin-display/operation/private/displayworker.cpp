@@ -601,6 +601,8 @@ void DisplayWorker::ensureWallpaperContext(QScreen *screen)
     // if (!wp)
     //     return;
     WQt::Wallpaper *wp = nullptr;
+    Q_UNUSED(wp);
+    return;
 
     connect(wp, &WQt::Wallpaper::changed, this, &DisplayWorker::onWallpaperChanged, Qt::UniqueConnection);
 
