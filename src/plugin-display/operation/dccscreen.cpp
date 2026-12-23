@@ -12,6 +12,8 @@
 
 namespace dccV25 {
 
+// 刷新率对外统一按两位小数：QML ComboBox 的严格比较和用户回传值都与
+// rateList 使用同一精度，避免 60.056 与 60.06 不匹配导致刷新率空白。
 static double roundedRate(double rate)
 {
     return qRound(rate * 100.0) / 100.0;

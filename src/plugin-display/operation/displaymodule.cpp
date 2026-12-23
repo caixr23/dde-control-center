@@ -56,6 +56,8 @@ DisplayModulePrivate::DisplayModulePrivate(DisplayModule *parent)
 
         const auto monitorPosition = m_pendingScalePosition;
         m_pendingScalePosition.clear();
+        qInfo() << "setMonitorPosition trigger: scalePositionTimer timeout,"
+                << "entries" << monitorPosition.size() << "module" << this;
         m_worker->setMonitorPosition(monitorPosition);
     });
 }
@@ -82,6 +84,7 @@ void DisplayModulePrivate::init()
         updateDisplayMode();
     });
     q_ptr->connect(m_model, &DisplayModel::switchingChanged, q_ptr, [this](bool switching) {
+        qInfo() << "switching changed" << switching << "module" << this;
         if (!switching) {
             flushPendingPublishes();
         }
@@ -151,6 +154,7 @@ void DisplayModulePrivate::updateVirtualScreens()
 {
     if (m_model->switching()) {
         m_pendingVirtualScreens = true;
+        qInfo() << "skip publish virtualScreensChanged during switching module" << this;
         return;
     }
     bool changed = false;
@@ -256,6 +260,19 @@ void DisplayModulePrivate::updateVirtualScreens()
             return screen1->name() < screen2->name();
         });
         updatePrimary();
+        // Compare with the compositor layout (wlr-randr) and the QML diagram.
+        for (auto *screen : m_virtualScreens) {
+            qInfo().noquote() << "virtualScreen" << screen->name()
+                              << "rect" << screen->x() << screen->y()
+                              << screen->width() << "x" << screen->height()
+                              << "res" << screen->currentResolution()
+                              << "enable" << screen->enable()
+                              << "module" << this;
+        }
+        qInfo() << "publish virtualScreensChanged count" << m_virtualScreens.size()
+                << "displayMode" << m_displayMode
+                << "modeChanging" << m_model->monitorModeChanging()
+                << "module" << this;
         Q_EMIT q_ptr->virtualScreensChanged();
     }
     updateScreensFormRect();
@@ -265,6 +282,7 @@ void DisplayModulePrivate::updateMonitorList()
 {
     if (m_model->switching()) {
         m_pendingScreens = true;
+        qInfo() << "skip updateMonitorList during switching module" << this;
         return;
     }
     bool changed = false;
@@ -317,6 +335,7 @@ void DisplayModulePrivate::updatePrimary()
 {
     if (m_model->switching()) {
         m_pendingPrimary = true;
+        qInfo() << "skip publish primaryScreenChanged during switching module" << this;
         return;
     }
     DccScreen *primary = nullptr;
@@ -328,6 +347,9 @@ void DisplayModulePrivate::updatePrimary()
     }
     if (m_primary != primary) {
         m_primary = primary;
+        qInfo() << "publish primaryScreenChanged primary" << (primary ? primary->name() : QString())
+                << "modeChanging" << m_model->monitorModeChanging()
+                << "module" << this;
         Q_EMIT q_ptr->primaryScreenChanged();
     }
 }
@@ -336,6 +358,7 @@ void DisplayModulePrivate::updateDisplayMode()
 {
     if (m_model->switching()) {
         m_pendingDisplayMode = true;
+        qInfo() << "skip publish displayModeChanged during switching module" << this;
         return;
     }
     QString displayMode = m_displayMode;
@@ -365,6 +388,9 @@ void DisplayModulePrivate::updateDisplayMode()
 
     if (displayMode != m_displayMode) {
         m_displayMode = displayMode;
+        qInfo() << "publish displayModeChanged mode" << m_displayMode
+                << "modeChanging" << m_model->monitorModeChanging()
+                << "module" << this;
         Q_EMIT q_ptr->displayModeChanged();
     }
     updateScreensFormRect();
@@ -459,7 +485,15 @@ QString DisplayModulePrivate::displayMode() const
 
 void DisplayModulePrivate::setScreenPosition(const QList<ScreenData *> &screensData)
 {
-    m_worker->setMonitorPosition(buildMonitorPosition(screensData));
+    const auto positions = buildMonitorPosition(screensData);
+    QStringList summary;
+    for (auto it = positions.cbegin(); it != positions.cend(); ++it) {
+        summary << QStringLiteral("%1=(%2,%3)").arg(it.key()->name())
+                       .arg(it.value().first).arg(it.value().second);
+    }
+    qInfo() << "setMonitorPosition trigger: setScreenPosition,"
+            << "items" << screensData.size() << summary << "module" << this;
+    m_worker->setMonitorPosition(positions);
 }
 
 QHash<Monitor *, QPair<int, int>> DisplayModulePrivate::buildMonitorPosition(const QList<ScreenData *> &screensData)
@@ -493,6 +527,10 @@ void DisplayModulePrivate::updateScale(DccScreen *item)
     if (!item || m_model->displayMode() != EXTEND_MODE) {
         return;
     }
+    qInfo() << "updateScale start item" << item->name()
+            << "displayMode" << m_model->displayMode()
+            << "modeChanging" << m_model->monitorModeChanging()
+            << "module" << this;
     QList<ScreenData *> tmpListItems;
     ScreenData *pwItem = nullptr;
     for (auto obj : m_virtualScreens) {
@@ -566,6 +604,7 @@ QString DisplayModule::displayMode() const
 void DisplayModule::setDisplayMode(const QString &mode)
 {
     if (switching()) {
+        qInfo() << "transition write ignored" << "setDisplayMode" << "module" << this;
         return;
     }
     int modeType = SINGLE_MODE;
@@ -805,6 +844,7 @@ void DisplayModule::resetBackup()
 void DisplayModule::adsorptionScreen(QList<QObject *> listItems, QObject *pw, qreal scale)
 {
     if (switching()) {
+        qInfo() << "transition write ignored" << "adsorptionScreen" << "module" << this;
         return;
     }
     QQuickItem *tmpPw = dynamic_cast<QQuickItem *>(pw);
@@ -835,6 +875,7 @@ void DisplayModule::adsorptionScreen(QList<QObject *> listItems, QObject *pw, qr
 void DisplayModule::executemultiScreenAlgo(QList<QObject *> listItems, QObject *pw, qreal scale)
 {
     if (switching()) {
+        qInfo() << "transition write ignored" << "executemultiScreenAlgo" << "module" << this;
         return;
     }
     QQuickItem *tmpPw = dynamic_cast<QQuickItem *>(pw);
@@ -866,6 +907,7 @@ void DisplayModule::executemultiScreenAlgo(QList<QObject *> listItems, QObject *
 void DisplayModule::applySettings(QList<QObject *> listItems, qreal scale)
 {
     if (switching()) {
+        qInfo() << "transition write ignored" << "applySettings" << "module" << this;
         return;
     }
     QList<ScreenData *> tmpListItems;
@@ -877,6 +919,8 @@ void DisplayModule::applySettings(QList<QObject *> listItems, qreal scale)
         }
     }
     Q_D(DisplayModule);
+    qInfo() << "applySettings from QML, items" << tmpListItems.size()
+            << "scale" << scale << "module" << this;
     d->setScreenPosition(tmpListItems);
     qDeleteAll(tmpListItems);
 }
@@ -916,6 +960,9 @@ void DisplayModule::applyChanged()
         item->moveBy(dx, 0);
         currentX += static_cast<int>(item->rect().width());
     }
+    qInfo() << "applyChanged rearranged" << tmpListItems.size()
+            << "screens, sender" << (tmpPw ? tmpPw->name() : QStringLiteral("<null>"))
+            << "module" << this;
     d->setScreenPosition(tmpListItems);
     qDeleteAll(tmpListItems);
 }

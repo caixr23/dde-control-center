@@ -12,7 +12,13 @@
 #include <QDebug>
 #include <QLoggingCategory>
 #include <QPointer>
+#include <QStringList>
 
+static quint32 nextConfigId()
+{
+    static quint32 id = 0;
+    return ++id;
+}
 /**
  * Output Manager
  * This is the beginning of all our operations.
@@ -22,7 +28,10 @@
 WQt::OutputManager::OutputManager(QObject *parent)
     : QWaylandClientExtensionTemplate<WQt::OutputManager>(2)
 {
-    setParent(parent);
+    qCInfo(DccWayQt) << "OutputManager created this" << this
+                     << "parent" << parent
+                     << "parentClass" << (parent ? parent->metaObject()->className() : "<null>")
+                     << "parentName" << (parent ? parent->objectName() : QString());
     connect(this, &WQt::OutputManager::activeChanged, this, [this] {
         if (!isActive())
             clearHeads();
@@ -56,10 +65,11 @@ WQt::OutputConfiguration *WQt::OutputManager::createConfiguration()
         qCWarning(DccWayQt) << "OutputManager is not active, cannot create a configuration";
         return nullptr;
     }
-
-    qCDebug(DccWayQt) << "OutputManager::createConfiguration serial:" << mSerial;
+    const quint32 cfgId = nextConfigId();
+    qCInfo(DccWayQt) << "OutputManager::createConfiguration cfgId" << cfgId
+                     << "serial" << mSerial << "mgr" << this;
     return new WQt::OutputConfiguration(QtWayland::zwlr_output_manager_v1::create_configuration(mSerial),
-                                        mSerial, this);
+                                        mSerial, cfgId, this);
 }
 
 void WQt::OutputManager::stop()
@@ -78,7 +88,8 @@ void WQt::OutputManager::zwlr_output_manager_v1_head(struct ::zwlr_output_head_v
     auto *opHead = new WQt::OutputHead(head, this);
 
     mHeads << opHead;
-    qCInfo(DccWayQt) << "OutputHead added:" << opHead << "total:" << mHeads.count();
+    qCInfo(DccWayQt) << "OutputHead added:" << opHead << "mgr" << this
+                     << "total:" << mHeads.count();
     connect(opHead, &WQt::OutputHead::finished, this, [this, opHead]() {
         mHeads.removeAll(opHead);
         opHead->deleteLater();
@@ -89,8 +100,10 @@ void WQt::OutputManager::zwlr_output_manager_v1_head(struct ::zwlr_output_head_v
 
 void WQt::OutputManager::zwlr_output_manager_v1_done(uint32_t serial)
 {
+    qCDebug(DccWayQt) << "OutputManager::done begin serial:" << serial << this;
     mSerial = serial;
-    qCDebug(DccWayQt) << "OutputManager::done serial:" << serial;
+    qCInfo(DccWayQt) << "OutputManager::done serial:" << serial << "mgr" << this
+                     << "heads" << mHeads.count();
 
     Q_EMIT done();
 }
@@ -173,6 +186,10 @@ void WQt::OutputHead::zwlr_output_head_v1_mode(struct ::zwlr_output_mode_v1 *mod
 {
     auto *opMode = new WQt::OutputMode(mode, this);
     connect(opMode, &WQt::OutputMode::finished, this, [this, opMode]() {
+        qCInfo(DccWayQt) << "mode finished head" << mPropsMap.value(WQt::OutputHead::Name).toString()
+                         << "mode" << opMode << "get" << opMode->get()
+                         << "wasCurrent" << (mCurrentMode == opMode)
+                         << "modesBefore" << mModes.size();
         mModes.removeAll(opMode);
         if (mCurrentMode == opMode) {
             mCurrentMode = nullptr;
@@ -181,7 +198,22 @@ void WQt::OutputHead::zwlr_output_head_v1_mode(struct ::zwlr_output_mode_v1 *mod
         Q_EMIT changed(WQt::OutputHead::Modes);
         opMode->deleteLater();
     });
+    connect(opMode, &WQt::OutputMode::sizeChanged, this, [this, opMode](const QSize &size) {
+        qCInfo(DccWayQt) << "mode size arrived head" << mPropsMap.value(WQt::OutputHead::Name).toString()
+                         << "size" << size << "isCurrent" << (mCurrentMode == opMode);
+    });
+    connect(opMode, &WQt::OutputMode::refreshRateChanged, this, [this, opMode](int32_t rate) {
+        qCInfo(DccWayQt) << "mode refresh arrived head" << mPropsMap.value(WQt::OutputHead::Name).toString()
+                         << "refresh" << rate << "isCurrent" << (mCurrentMode == opMode);
+    });
     mModes << opMode;
+
+    qCInfo(DccWayQt) << "mode added head" << mPropsMap.value(WQt::OutputHead::Name).toString()
+                     << "mgr" << qobject_cast<WQt::OutputManager *>(parent())
+                     << "get" << opMode->get()
+                     << "size" << opMode->size() << "refresh" << opMode->refreshRate()
+                     << "modes" << mModes.size()
+                     << "currentModeSet" << (mCurrentMode != nullptr);
 
     Q_EMIT changed(WQt::OutputHead::Modes);
 }
@@ -194,6 +226,8 @@ void WQt::OutputHead::zwlr_output_head_v1_enabled(int32_t enabled)
 
 void WQt::OutputHead::zwlr_output_head_v1_current_mode(struct ::zwlr_output_mode_v1 *mode)
 {
+    auto *owningMgr = qobject_cast<WQt::OutputManager *>(parent());
+    WQt::OutputMode *prevCurrent = mCurrentMode;
     mCurrentMode = nullptr;
     for (auto *m : mModes) {
         if (m->get() == mode) {
@@ -201,13 +235,24 @@ void WQt::OutputHead::zwlr_output_head_v1_current_mode(struct ::zwlr_output_mode
             break;
         }
     }
-    qCDebug(DccWayQt) << "OutputHead current_mode:" << this << "raw:" << mode
-                      << "resolved:" << mCurrentMode << "mModes:" << mModes.size()
-                      << "size:" << (mCurrentMode ? mCurrentMode->size() : QSize())
-                      << "refresh:" << (mCurrentMode ? mCurrentMode->refreshRate() : 0);
+    qCInfo(DccWayQt) << "current_mode head" << mPropsMap.value(WQt::OutputHead::Name).toString()
+                     << "mode" << mode << "this" << this
+                     << "mgr" << owningMgr
+                     << "matched" << (mCurrentMode != nullptr)
+                     << "prevCurrent" << prevCurrent
+                     << "modes" << mModes.size()
+                     << "enabled" << mPropsMap.value(WQt::OutputHead::Enabled).toBool();
+    if (mCurrentMode)
+        qCInfo(DccWayQt) << "  current mode:" << mCurrentMode->size()
+                         << "refresh" << mCurrentMode->refreshRate();
     if (!mCurrentMode) {
         qCWarning(DccWayQt) << "OutputHead current_mode unresolved for raw mode" << mode
                             << "on head" << this;
+        QStringList pts;
+        for (auto *m : mModes) {
+            pts << QString::number(reinterpret_cast<quintptr>(m->get()), 16);
+        }
+        qCInfo(DccWayQt) << "   known pointers" << pts;
     }
 
     Q_EMIT changed(WQt::OutputHead::CurrentMode);
@@ -233,6 +278,12 @@ void WQt::OutputHead::zwlr_output_head_v1_scale(wl_fixed_t scale)
 
 void WQt::OutputHead::zwlr_output_head_v1_finished()
 {
+    qCInfo(DccWayQt) << "head finished" << mPropsMap.value(WQt::OutputHead::Name).toString()
+                     << "this" << this
+                     << "mgr" << qobject_cast<WQt::OutputManager *>(parent())
+                     << "modes" << mModes.size()
+                     << "current" << mCurrentMode
+                     << "enabled" << mPropsMap.value(WQt::OutputHead::Enabled).toBool();
     mFinished = true;
     Q_EMIT finished();
 }
@@ -330,58 +381,73 @@ void WQt::OutputMode::zwlr_output_mode_v1_finished()
  */
 
 WQt::OutputConfiguration::OutputConfiguration(struct ::zwlr_output_configuration_v1 *config,
-                                                uint32_t serial, QObject *parent)
+                                                uint32_t serial, quint32 id, QObject *parent)
     : QObject(parent)
     , QtWayland::zwlr_output_configuration_v1(config)
+    , mId(id)
     , mSerial(serial)
 {
+    qCInfo(DccWayQt) << "OutputConfiguration::created cfgId" << mId
+                     << "serial" << mSerial << "this" << this;
 }
 
 WQt::OutputConfiguration::~OutputConfiguration()
 {
+    qCInfo(DccWayQt) << "OutputConfiguration::destroyed cfgId" << mId
+                     << "serial" << mSerial << "this" << this;
     if (isInitialized())
         QtWayland::zwlr_output_configuration_v1::destroy();
 }
 
 WQt::OutputConfigurationHead *WQt::OutputConfiguration::enableHead(WQt::OutputHead *head)
 {
-    qCDebug(DccWayQt) << "OutputConfiguration::enableHead";
-    return new WQt::OutputConfigurationHead(QtWayland::zwlr_output_configuration_v1::enable_head(head->get()), this);
+    qCInfo(DccWayQt) << "OutputConfiguration::enableHead cfgId" << mId
+                     << "serial" << mSerial << "head" << head->name()
+                     << "headObj" << head << "this" << this;
+    return new WQt::OutputConfigurationHead(QtWayland::zwlr_output_configuration_v1::enable_head(head->get()),
+                                            mId, head->name(), this);
 }
 
 void WQt::OutputConfiguration::disableHead(WQt::OutputHead *head)
 {
-    qCDebug(DccWayQt) << "OutputConfiguration::disableHead";
+    qCInfo(DccWayQt) << "OutputConfiguration::disableHead cfgId" << mId
+                     << "serial" << mSerial << "head" << head->name()
+                     << "headObj" << head << "this" << this;
     QtWayland::zwlr_output_configuration_v1::disable_head(head->get());
 }
 
 void WQt::OutputConfiguration::apply()
 {
-    qCDebug(DccWayQt) << "OutputConfiguration::apply";
+    qCInfo(DccWayQt) << "OutputConfiguration::apply cfgId" << mId
+                     << "serial" << mSerial << "this" << this;
     QtWayland::zwlr_output_configuration_v1::apply();
 }
 
 void WQt::OutputConfiguration::test()
 {
-    qCDebug(DccWayQt) << "OutputConfiguration::test";
+    qCInfo(DccWayQt) << "OutputConfiguration::test cfgId" << mId
+                     << "serial" << mSerial << "this" << this;
     QtWayland::zwlr_output_configuration_v1::test();
 }
 
 void WQt::OutputConfiguration::zwlr_output_configuration_v1_succeeded()
 {
-    qCDebug(DccWayQt) << "OutputConfiguration::succeeded";
+    qCInfo(DccWayQt) << "OutputConfiguration::succeeded cfgId" << mId
+                     << "serial" << mSerial << "this" << this;
     Q_EMIT succeeded();
 }
 
 void WQt::OutputConfiguration::zwlr_output_configuration_v1_failed()
 {
-    qCWarning(DccWayQt) << "OutputConfiguration::failed";
+    qCWarning(DccWayQt) << "OutputConfiguration::failed cfgId" << mId
+                        << "serial" << mSerial << "this" << this;
     Q_EMIT failed();
 }
 
 void WQt::OutputConfiguration::zwlr_output_configuration_v1_cancelled()
 {
-    qCDebug(DccWayQt) << "OutputConfiguration::cancelled";
+    qCInfo(DccWayQt) << "OutputConfiguration::cancelled cfgId" << mId
+                     << "serial" << mSerial << "this" << this;
     Q_EMIT canceled();
 }
 
@@ -391,9 +457,13 @@ void WQt::OutputConfiguration::zwlr_output_configuration_v1_cancelled()
  * Obtained from OutputConfiguration::enableHead()
  */
 
-WQt::OutputConfigurationHead::OutputConfigurationHead(struct ::zwlr_output_configuration_head_v1 *configHead, QObject *parent)
+WQt::OutputConfigurationHead::OutputConfigurationHead(struct ::zwlr_output_configuration_head_v1 *configHead,
+                                                        quint32 cfgId, const QString &headName,
+                                                        QObject *parent)
     : QObject(parent)
     , QtWayland::zwlr_output_configuration_head_v1(configHead)
+    , mCfgId(cfgId)
+    , mHeadName(headName)
 {
 }
 
@@ -407,30 +477,37 @@ WQt::OutputConfigurationHead::~OutputConfigurationHead()
 
 void WQt::OutputConfigurationHead::setMode(WQt::OutputMode *mode)
 {
-    qCDebug(DccWayQt) << "OutputConfigurationHead::setMode" << mode->size() << mode->refreshRate();
+    qCInfo(DccWayQt) << "OutputConfigurationHead::setMode cfgId" << mCfgId
+                     << "head" << mHeadName << "size" << mode->size()
+                     << "refresh" << mode->refreshRate() << "this" << this;
     QtWayland::zwlr_output_configuration_head_v1::set_mode(mode->get());
 }
 
 void WQt::OutputConfigurationHead::setCustomMode(QSize size, int32_t refresh)
 {
-    qCDebug(DccWayQt) << "OutputConfigurationHead::setCustomMode" << size << refresh;
+    qCInfo(DccWayQt) << "OutputConfigurationHead::setCustomMode cfgId" << mCfgId
+                     << "head" << mHeadName << "size" << size
+                     << "refresh" << refresh << "this" << this;
     QtWayland::zwlr_output_configuration_head_v1::set_custom_mode(size.width(), size.height(), refresh);
 }
 
 void WQt::OutputConfigurationHead::setPosition(QPoint pos)
 {
-    qCDebug(DccWayQt) << "OutputConfigurationHead::setPosition" << pos;
+    qCInfo(DccWayQt) << "OutputConfigurationHead::setPosition cfgId" << mCfgId
+                     << "head" << mHeadName << "pos" << pos << "this" << this;
     QtWayland::zwlr_output_configuration_head_v1::set_position(pos.x(), pos.y());
 }
 
 void WQt::OutputConfigurationHead::setTransform(int32_t transform)
 {
-    qCDebug(DccWayQt) << "OutputConfigurationHead::setTransform" << transform;
+    qCInfo(DccWayQt) << "OutputConfigurationHead::setTransform cfgId" << mCfgId
+                     << "head" << mHeadName << "transform" << transform << "this" << this;
     QtWayland::zwlr_output_configuration_head_v1::set_transform(transform);
 }
 
 void WQt::OutputConfigurationHead::setScale(qreal scale)
 {
-    qCDebug(DccWayQt) << "OutputConfigurationHead::setScale" << scale;
+    qCInfo(DccWayQt) << "OutputConfigurationHead::setScale cfgId" << mCfgId
+                     << "head" << mHeadName << "scale" << scale << "this" << this;
     QtWayland::zwlr_output_configuration_head_v1::set_scale(wl_fixed_from_double(scale));
 }

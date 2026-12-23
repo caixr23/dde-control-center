@@ -156,9 +156,10 @@ public:
     };
 
     OutputConfiguration(struct ::zwlr_output_configuration_v1 *obj, uint32_t serial,
-                        QObject *parent = nullptr);
+                        quint32 id, QObject *parent = nullptr);
     ~OutputConfiguration() override;
 
+    quint32 id() const { return mId; }
     uint32_t serial() const { return mSerial; }
 
     WQt::OutputConfigurationHead *enableHead(WQt::OutputHead *);
@@ -172,8 +173,8 @@ protected:
     void zwlr_output_configuration_v1_cancelled() override;
 
 private:
+    quint32 mId = 0;
     uint32_t mSerial = 0;
-
 Q_SIGNALS:
     void succeeded();
     void failed();
@@ -193,7 +194,9 @@ public:
         InvalidScale = 5,
     };
 
-    OutputConfigurationHead(struct ::zwlr_output_configuration_head_v1 *obj, QObject *parent = nullptr);
+    OutputConfigurationHead(struct ::zwlr_output_configuration_head_v1 *obj,
+                            quint32 cfgId, const QString &headName,
+                            QObject *parent = nullptr);
     ~OutputConfigurationHead() override;
 
     void setMode(WQt::OutputMode *);
@@ -201,7 +204,10 @@ public:
     void setPosition(QPoint);
     void setTransform(int32_t);
     void setScale(qreal);
-};
 
+private:
+    quint32 mCfgId = 0;
+    QString mHeadName;
+};
 Q_DECLARE_METATYPE(QList<WQt::OutputMode *>);
 Q_DECLARE_METATYPE(QList<WQt::OutputHead *>);

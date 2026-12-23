@@ -223,6 +223,7 @@ private:
         QStringList waitGroups;
         uint32_t startSerial = 0;
         uint32_t applySerial = 0;
+        quint32 configId = 0;
     };
     PendingSwitch m_pendingSwitch;
     QTimer *m_transitionTimer { nullptr };
