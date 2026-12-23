@@ -66,6 +66,7 @@ void DisplayModulePrivate::init()
 {
     m_worker->active();
     q_ptr->connect(m_model, &DisplayModel::monitorListChanged, [this]() {
+        pruneRemovedMonitors();
         if (WQt::Utils::isTreeland()) {
             m_scalePositionTimer->stop();
             m_pendingScalePosition.clear();
@@ -108,6 +109,48 @@ void DisplayModulePrivate::init()
     updatePrimary();
     updateDisplayMode();
     updateConcatScreenMode();
+}
+
+void DisplayModulePrivate::pruneRemovedMonitors()
+{
+    const auto currentMonitors = m_model->monitorList();
+    auto pruneScreens = [this, &currentMonitors](QList<DccScreen *> &screens) {
+        bool pruned = false;
+        for (auto it = screens.cbegin(); it != screens.cend();) {
+            const auto monitors = DccScreenPrivate::Private(*it)->monitors();
+            bool alive = !monitors.isEmpty();
+            for (auto *monitor : monitors) {
+                if (!currentMonitors.contains(monitor)) {
+                    alive = false;
+                    break;
+                }
+            }
+            if (alive) {
+                ++it;
+            } else {
+                pruned = true;
+                qInfo() << "prune DccScreen holding removed monitor screen"
+                        << (*it)->name() << "module" << this;
+                (*it)->deleteLater();
+                it = screens.erase(it);
+            }
+        }
+        return pruned;
+    };
+    bool pruned = pruneScreens(m_screens);
+    pruned = pruneScreens(m_virtualScreens) || pruned;
+    if (!pruned)
+        return;
+    if (m_primary && !m_virtualScreens.contains(m_primary)) {
+        m_primary = nullptr;
+    }
+    m_screensPruned = true;
+    m_pendingScreens = true;
+    m_pendingVirtualScreens = true;
+    m_pendingPrimary = true;
+    m_pendingDisplayMode = true;
+    m_pendingMaxScale = true;
+    m_pendingScreensFormRect = true;
 }
 
 void DisplayModulePrivate::flushPendingPublishes()
@@ -285,7 +328,8 @@ void DisplayModulePrivate::updateMonitorList()
         qInfo() << "skip updateMonitorList during switching module" << this;
         return;
     }
-    bool changed = false;
+    bool changed = m_screensPruned;
+    m_screensPruned = false;
     QList<Monitor *> addMonitorList = m_model->monitorList();
     for (auto it = m_screens.cbegin(); it != m_screens.cend();) {
         Monitor *monitor = DccScreenPrivate::Private(*it)->monitor();

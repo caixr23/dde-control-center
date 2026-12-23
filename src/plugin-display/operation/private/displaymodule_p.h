@@ -31,6 +31,8 @@ public:
     void init();
     void updateVirtualScreens();
     void updateMonitorList();
+    void pruneRemovedMonitors();
+    void flushPendingPublishes();
     void updatePrimary();
     void updateDisplayMode();
     void updateMaxGlobalScale();
@@ -59,11 +61,11 @@ public:
 
     bool m_pendingVirtualScreens { false };
     bool m_pendingScreens { false };
+    bool m_screensPruned { false };
     bool m_pendingPrimary { false };
     bool m_pendingDisplayMode { false };
     bool m_pendingMaxScale { false };
     bool m_pendingScreensFormRect { false };
-    void flushPendingPublishes();
     Q_DECLARE_PUBLIC(DisplayModule)
 };
 } // namespace dccV25
