@@ -127,7 +127,10 @@ WQt::Wallpaper *WQt::WallpaperManager::getWallpaper(wl_output *output)
                      << "mgrId" << proxyId(object())
                      << "alive" << WQt::Utils::isOutputAlive(output);
 
-    auto *obj = QtWayland::treeland_wallpaper_manager_v1::get_treeland_wallpaper(output, nullptr);
+    // Temporarily disabled for soak testing: the request can race with output
+    // removal and trigger a fatal protocol error.
+    // auto *obj = QtWayland::treeland_wallpaper_manager_v1::get_treeland_wallpaper(output, nullptr);
+    struct ::treeland_wallpaper_v1 *obj = nullptr;
     qCInfo(DccWayQt) << "getWallpaper requested new_id obj" << obj
                      << "objId" << proxyId(obj) << "for outputId" << proxyId(output);
     if (!obj)

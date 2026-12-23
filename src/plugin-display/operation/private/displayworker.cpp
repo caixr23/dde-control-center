@@ -595,9 +595,12 @@ void DisplayWorker::ensureWallpaperContext(QScreen *screen)
                              << "screen" << screen << "output" << output
                              << "outputId" << wl_proxy_get_id(reinterpret_cast<struct wl_proxy *>(output))
                              << "worker" << this;
-    auto *wp = m_wallpaperMgr->getWallpaper(output);
-    if (!wp)
-        return;
+    // Temporarily disabled for soak testing: get_treeland_wallpaper can race
+    // with output removal and trigger a fatal protocol error.
+    // auto *wp = m_wallpaperMgr->getWallpaper(output);
+    // if (!wp)
+    //     return;
+    WQt::Wallpaper *wp = nullptr;
 
     connect(wp, &WQt::Wallpaper::changed, this, &DisplayWorker::onWallpaperChanged, Qt::UniqueConnection);
 
@@ -993,7 +996,9 @@ void DisplayWorker::onWallpaperManagerActive()
         return;
     }
 
-    updateWallpaperFromWayland();
+    // Temporarily disabled for soak testing (wallpaper protocol errors).
+    // updateWallpaperFromWayland();
+    qCInfo(DdcDisplayWorker) << "onWallpaperManagerActive: wallpaper context creation disabled for soak";
 }
 
 void DisplayWorker::onWlOutputManagerDone()
@@ -1241,6 +1246,10 @@ void DisplayWorker::setMonitorRotate(Monitor *mon, const quint16 rotate)
         qCInfo(DdcDisplayWorker) << "transition write ignored setMonitorRotate worker" << this;
         return;
     }
+    qCInfo(DdcDisplayWorker) << "setMonitorRotate begin monitor" << (mon ? mon->name() : QString())
+                             << "rotate" << rotate
+                             << "displayMode" << m_model->displayMode()
+                             << "worker" << this;
     m_model->setmodeChanging(true);
     if (WQt::Utils::isTreeland()) {
         auto *opCfg = m_outputMgr ? m_outputMgr->createConfiguration() : nullptr;
@@ -1254,6 +1263,8 @@ void DisplayWorker::setMonitorRotate(Monitor *mon, const quint16 rotate)
             }
             auto *cfgHead = opCfg->enableHead(it.value());
             if (it.key() == mon) {
+                qCInfo(DdcDisplayWorker) << "setMonitorRotate setTransform head" << it.key()->name()
+                                         << "rotate" << rotate;
                 cfgHead->setTransform(dccRotate2wl(rotate));
             }
         }
@@ -1576,6 +1587,10 @@ void DisplayWorker::setMonitorResolution(Monitor *mon, const int mode)
         qCInfo(DdcDisplayWorker) << "transition write ignored setMonitorResolution worker" << this;
         return;
     }
+    qCInfo(DdcDisplayWorker) << "setMonitorResolution begin monitor" << (mon ? mon->name() : QString())
+                             << "modeId" << mode
+                             << "displayMode" << m_model->displayMode()
+                             << "worker" << this;
     m_model->setmodeChanging(true);
     if (WQt::Utils::isTreeland()) {
         auto *opCfg = m_outputMgr ? m_outputMgr->createConfiguration() : nullptr;
@@ -1585,6 +1600,10 @@ void DisplayWorker::setMonitorResolution(Monitor *mon, const int mode)
         }
 
         auto res = mon->getResolutionById(mode);
+        qCInfo(DdcDisplayWorker) << "setMonitorResolution resolved monitor" << mon->name()
+                                 << "width" << (res.has_value() ? res.value().width() : -1)
+                                 << "height" << (res.has_value() ? res.value().height() : -1)
+                                 << "rate" << (res.has_value() ? res.value().rate() : -1.0);
         if (!res.has_value()) {
             qCWarning(DdcDisplayWorker) << "setMonitorResolution: invalid mode id" << mode;
             opCfg->deleteLater();
@@ -1639,6 +1658,8 @@ void DisplayWorker::setMonitorBrightness(Monitor *mon, const double brightness)
     if (!mon || !qIsFinite(brightness))
         return;
     const double boundedBrightness = qBound(m_model->minimumBrightnessScale(), brightness, 1.0);
+    qCInfo(DdcDisplayWorker) << "setMonitorBrightness monitor" << mon->name()
+                             << "brightness" << brightness << "bounded" << boundedBrightness;
     if (WQt::Utils::isTreeland()) {
 #if GAMMA_SUPPORT
         auto *gammaEffect = m_wl_gammaEffects->value(mon);
@@ -1653,10 +1674,13 @@ void DisplayWorker::setMonitorBrightness(Monitor *mon, const double brightness)
             // Keep the request: it is replayed once the control reports ready.
             // Committing on an object that never reported a live value would
             // make the compositor assert: it has no server-side resource.
+            qCInfo(DdcDisplayWorker) << "setMonitorBrightness deferred: control not ready monitor" << mon->name();
             m_pendingBrightness.insert(mon, boundedBrightness);
             return;
         }
         m_pendingBrightness.remove(mon);
+        qCInfo(DdcDisplayWorker) << "setMonitorBrightness apply monitor" << mon->name()
+                                 << "value" << (boundedBrightness * 100.0);
         ctxIt.value().control->setBrightness(boundedBrightness * 100.0);
 #endif
     } else {
@@ -1763,6 +1787,10 @@ void DisplayWorker::setIndividualScaling(Monitor *m, const double scaling)
         return;
     }
 
+    qCInfo(DdcDisplayWorker) << "setIndividualScaling begin monitor" << m->name()
+                             << "scaling" << scaling
+                             << "displayMode" << m_model->displayMode()
+                             << "worker" << this;
     if (WQt::Utils::isTreeland()) {
         auto *opCfg = m_outputMgr ? m_outputMgr->createConfiguration() : nullptr;
         if (!opCfg) {
@@ -2233,8 +2261,9 @@ void DisplayWorker::screenRemoved(QScreen *screen)
                              << "worker" << this;
     // Control contexts are cleaned up in wlMonitorRemoved(); wallpaper uses
     // wl_output addressing and must be released before Qt destroys the proxy.
-    if (m_wallpaperMgr)
-        m_wallpaperMgr->removeWallpaper(output);
+    // Temporarily disabled for soak testing (wallpaper protocol errors).
+    // if (m_wallpaperMgr)
+    //     m_wallpaperMgr->removeWallpaper(output);
 }
 
 void DisplayWorker::updateControl()

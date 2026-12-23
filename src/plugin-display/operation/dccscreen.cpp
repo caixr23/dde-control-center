@@ -192,6 +192,9 @@ QList<Monitor *> DccScreenPrivate::monitors()
 
 void DccScreenPrivate::setMode(QSize resolution, double rate)
 {
+    qInfo() << "DccScreen setMode resolution" << resolution
+                             << "rate" << rate
+                             << "monitors" << m_monitors.size();
     m_worker->backupConfig();
     for (auto monitor : m_monitors) {
         quint32 id = 0;
@@ -216,6 +219,8 @@ void DccScreenPrivate::setMode(QSize resolution, double rate)
 
 void DccScreenPrivate::setRotate(uint rotate)
 {
+    qInfo() << "DccScreen setRotate rotate" << rotate
+                             << "monitors" << m_monitors.size();
     m_worker->backupConfig();
     for (auto monitor : m_monitors) {
         m_worker->setMonitorRotate(monitor, rotate);
@@ -233,6 +238,8 @@ void DccScreenPrivate::setFillMode(const QString &fileMode)
 
 void DccScreenPrivate::setScale(qreal scale)
 {
+    qInfo() << "DccScreen setScale scale" << scale
+                             << "monitors" << m_monitors.size();
     for (auto monitor : m_monitors) {
         m_worker->setIndividualScaling(monitor, scale);
     }
