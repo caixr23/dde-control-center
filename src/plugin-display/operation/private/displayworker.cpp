@@ -262,6 +262,9 @@ void DisplayWorker::switchMode(const int mode, const QString &name)
         return;
     }
     m_model->setSwitching(true);
+    m_transitionElapsed.restart();
+    qCInfo(DdcDisplayWorker) << "transition timing start mode" << mode << "target" << name
+                              << "worker" << this;
     qCInfo(DdcDisplayWorker) << "transition switching flag true worker" << this;
 
     qCInfo(DdcDisplayWorker) << "transition begin switchMode mode" << mode
@@ -291,6 +294,7 @@ void DisplayWorker::switchMode(const int mode, const QString &name)
         m_pendingSwitch.startSerial = m_outputMgr ? m_outputMgr->serial() : 0;
         qCInfo(DdcDisplayWorker) << "transition wait dissolve groups" << groups
                                  << "startSerial" << m_pendingSwitch.startSerial
+                                 << "elapsedMs" << m_transitionElapsed.elapsed()
                                  << "worker" << this;
         const auto currentGroups = m_outputGroupMgr->groups();
         for (auto it = currentGroups.cbegin(); it != currentGroups.cend(); ++it) {
@@ -328,6 +332,7 @@ void DisplayWorker::continueSwitchMode(int mode, const QString &name)
                              << "displayMode" << m_model->displayMode()
                              << "primary" << m_model->primary()
                              << "serial" << (m_outputMgr ? m_outputMgr->serial() : 0)
+                             << "elapsedMs" << m_transitionElapsed.elapsed()
                              << "worker" << this;
 
     auto updateDisplayModeFromCurrentState = [this]() {
@@ -378,6 +383,7 @@ void DisplayWorker::continueSwitchMode(int mode, const QString &name)
                                      << "target" << name
                                      << "cfgId" << opCfg->id()
                                      << "serial" << opCfg->serial()
+                                     << "elapsedMs" << m_transitionElapsed.elapsed()
                                      << "worker" << this;
             if (createMergeGroup()) {
                 qCInfo(DdcDisplayWorker) << "transition merge group requested after apply succeeded"
@@ -474,6 +480,7 @@ void DisplayWorker::continueSwitchMode(int mode, const QString &name)
                                  << "target" << name
                                  << "cfgId" << opCfg->id()
                                  << "serial" << opCfg->serial()
+                                 << "elapsedMs" << m_transitionElapsed.elapsed()
                                  << "worker" << this;
         QTimer::singleShot(200, this, [this]() {
             if (m_pendingSwitch.active && transitionFinalReady()) {
@@ -895,6 +902,7 @@ void DisplayWorker::onGroupRemoved(const QString &name)
             qCInfo(DdcDisplayWorker) << "transition groups dissolved, apply now serial"
                                      << (m_outputMgr ? m_outputMgr->serial() : 0)
                                      << "startSerial" << m_pendingSwitch.startSerial
+                                     << "elapsedMs" << m_transitionElapsed.elapsed()
                                      << "worker" << this;
             if (!m_pendingSwitch.applyStarted) {
                 const int mode = m_pendingSwitch.mode;
@@ -1010,6 +1018,7 @@ void DisplayWorker::onWlOutputManagerDone()
                              << "pending" << m_pendingSwitch.active
                              << "awaitingDone" << m_pendingSwitch.awaitingDone
                              << "startSerial" << m_pendingSwitch.startSerial
+                             << "elapsedMs" << m_transitionElapsed.elapsed()
                              << "worker" << this;
     onWlMonitorListChanged();
 
@@ -1037,6 +1046,7 @@ void DisplayWorker::onWlOutputManagerDone()
                                  << "groupReady" << m_pendingSwitch.groupReady
                                  << "serial" << serial
                                  << "applySerial" << m_pendingSwitch.applySerial
+                                 << "elapsedMs" << m_transitionElapsed.elapsed()
                                  << "worker" << this;
         if (transitionFinalReady()) {
             commitTransition(QStringLiteral("final-done"));
@@ -1051,6 +1061,7 @@ void DisplayWorker::onWlOutputManagerDone()
         qCInfo(DdcDisplayWorker) << "transition groups dissolved and output done serial" << serial
                                  << "startSerial" << m_pendingSwitch.startSerial
                                  << "apply mode" << mode << "target" << name
+                                 << "elapsedMs" << m_transitionElapsed.elapsed()
                                  << "worker" << this;
         continueSwitchMode(mode, name);
     }
@@ -1129,6 +1140,7 @@ void DisplayWorker::commitTransition(const QString &reason)
                              << "target" << m_pendingSwitch.name
                              << "serial" << (m_outputMgr ? m_outputMgr->serial() : 0)
                              << "applySerial" << m_pendingSwitch.applySerial
+                             << "elapsedMs" << m_transitionElapsed.elapsed()
                              << "worker" << this;
     m_transitionTimer->stop();
     m_pendingSwitch = PendingSwitch {};
