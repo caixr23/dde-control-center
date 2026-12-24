@@ -286,26 +286,17 @@ void DisplayWorker::switchMode(const int mode, const QString &name)
 
     const QStringList groups = m_outputGroupMgr ? m_outputGroupMgr->groups().keys() : QStringList();
     if (!groups.isEmpty()) {
-        m_pendingSwitch = PendingSwitch {};
-        m_pendingSwitch.active = true;
-        m_pendingSwitch.mode = mode;
-        m_pendingSwitch.name = name;
-        m_pendingSwitch.waitGroups = groups;
-        m_pendingSwitch.startSerial = m_outputMgr ? m_outputMgr->serial() : 0;
-        qCInfo(DdcDisplayWorker) << "transition wait dissolve groups" << groups
-                                 << "startSerial" << m_pendingSwitch.startSerial
+        qCInfo(DdcDisplayWorker) << "scheme2 dissolve groups then apply immediately, groups" << groups
                                  << "elapsedMs" << m_transitionElapsed.elapsed()
                                  << "worker" << this;
         const auto currentGroups = m_outputGroupMgr->groups();
         for (auto it = currentGroups.cbegin(); it != currentGroups.cend(); ++it) {
             auto *group = it.value();
-            qCInfo(DdcDisplayWorker) << "  dissolve group" << group->name()
+            qCInfo(DdcDisplayWorker) << "  scheme2 dissolve group" << group->name()
                                      << "source" << group->sourceUuid()
                                      << "mirrors" << group->mirrorUuids();
             group->dissolve();
         }
-        m_transitionTimer->start();
-        return;
     }
     continueSwitchMode(mode, name);
 }
