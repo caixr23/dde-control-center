@@ -5,6 +5,9 @@
 #define DISPLAYMODULE_P_H
 
 #include <QHash>
+#include <QMap>
+#include <QPoint>
+#include <QString>
 #include <QObject>
 #include <QPair>
 
@@ -43,6 +46,17 @@ public:
     QList<DccScreen *> enabledScreens() const;
     QString displayMode() const;
     void setScreenPosition(const QList<ScreenData *> &screensData);
+    struct PendingLayout {
+        bool valid { false };
+        int displayMode { -1 };
+        QMap<QString, QPoint> positions;
+        QString reason;
+    };
+    void recordPendingLayout(const QList<ScreenData *> &screensData, const QString &reason);
+    QMap<QString, QPoint> buildNamePositions(const QList<ScreenData *> &screensData);
+    QMap<QString, QPoint> computeExtendLayout();
+    void schedulePostTransitionRelayout();
+    void replayPendingLayout();
     void updateScale(DccScreen *item);
     QHash<Monitor *, QPair<int, int>> buildMonitorPosition(const QList<ScreenData *> &screensData);
 
@@ -58,6 +72,8 @@ public:
     bool m_screensFormRect;
     QTimer *m_scalePositionTimer { nullptr };
     QHash<Monitor *, QPair<int, int>> m_pendingScalePosition;
+    PendingLayout m_pendingLayout;
+    bool m_postTransitionRelayoutRequested { false };
 
     bool m_pendingVirtualScreens { false };
     bool m_pendingScreens { false };

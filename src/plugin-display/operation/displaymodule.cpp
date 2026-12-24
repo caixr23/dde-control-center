@@ -81,6 +81,10 @@ void DisplayModulePrivate::init()
             m_scalePositionTimer->stop();
             m_pendingScalePosition.clear();
         }
+        if (m_model->switching() && m_model->displayMode() == EXTEND_MODE) {
+            m_postTransitionRelayoutRequested = true;
+            qInfo() << "mark post-transition EXTEND relayout during switching, module" << this;
+        }
         updateVirtualScreens();
         updateDisplayMode();
     });
@@ -88,6 +92,7 @@ void DisplayModulePrivate::init()
         qInfo() << "switching changed" << switching << "module" << this;
         if (!switching) {
             flushPendingPublishes();
+            schedulePostTransitionRelayout();
         }
         Q_EMIT q_ptr->switchingChanged();
     });
@@ -152,6 +157,187 @@ void DisplayModulePrivate::pruneRemovedMonitors()
     m_pendingMaxScale = true;
     m_pendingScreensFormRect = true;
 }
+
+QMap<QString, QPoint> DisplayModulePrivate::buildNamePositions(const QList<ScreenData *> &screensData)
+{
+    QMap<QString, QPoint> result;
+    const auto positions = buildMonitorPosition(screensData);
+    for (auto it = positions.cbegin(); it != positions.cend(); ++it) {
+        if (it.key())
+            result.insert(it.key()->name(), QPoint(it.value().first, it.value().second));
+    }
+    return result;
+}
+
+void DisplayModulePrivate::recordPendingLayout(const QList<ScreenData *> &screensData, const QString &reason)
+{
+    if (screensData.isEmpty())
+        return;
+    m_pendingLayout.valid = true;
+    m_pendingLayout.displayMode = m_model->displayMode();
+    m_pendingLayout.positions = buildNamePositions(screensData);
+    m_pendingLayout.reason = reason;
+    QStringList summary;
+    for (auto it = m_pendingLayout.positions.cbegin(); it != m_pendingLayout.positions.cend(); ++it) {
+        summary << QStringLiteral("%1=(%2,%3)").arg(it.key()).arg(it.value().x()).arg(it.value().y());
+    }
+    qInfo() << "record pending layout during transition reason" << reason
+            << "displayMode" << m_pendingLayout.displayMode
+            << "positions" << summary << "module" << this;
+}
+
+QMap<QString, QPoint> DisplayModulePrivate::computeExtendLayout()
+{
+    QList<ScreenData *> tmpListItems;
+    for (auto obj : m_virtualScreens) {
+        if (obj) {
+            tmpListItems.append(new ScreenData(obj));
+        }
+    }
+    QMap<QString, QPoint> result;
+    if (tmpListItems.size() < 2) {
+        qDeleteAll(tmpListItems);
+        return result;
+    }
+    std::sort(tmpListItems.begin(), tmpListItems.end(), [](const ScreenData *item1, const ScreenData *item2) {
+        return item1->rect().x() < item2->rect().x();
+    });
+    int currentX = 0;
+    for (auto item : tmpListItems) {
+        qreal dx = currentX - item->rect().x();
+        item->moveBy(dx, 0);
+        currentX += static_cast<int>(item->rect().width());
+    }
+    const auto positions = buildMonitorPosition(tmpListItems);
+    for (auto it = positions.cbegin(); it != positions.cend(); ++it) {
+        if (it.key())
+            result.insert(it.key()->name(), QPoint(it.value().first, it.value().second));
+    }
+    qDeleteAll(tmpListItems);
+    return result;
+}
+
+void DisplayModulePrivate::schedulePostTransitionRelayout()
+{
+    if (m_model->switching())
+        return;
+    if (m_pendingLayout.valid) {
+        const int mode = m_pendingLayout.displayMode;
+        qInfo() << "schedule post-transition relayout from recorded layout"
+                << "reason" << m_pendingLayout.reason
+                << "displayMode" << mode << "currentDisplayMode" << m_model->displayMode()
+                << "module" << this;
+        QTimer::singleShot(0, q_ptr, [this, mode]() {
+            if (m_model->switching()) {
+                qInfo() << "post-transition relayout deferred: switching re-entered, module" << this;
+                return;
+            }
+            if (m_pendingLayout.valid && m_pendingLayout.displayMode != m_model->displayMode()) {
+                qInfo() << "drop pending layout: displayMode changed from" << m_pendingLayout.displayMode
+                        << "to" << m_model->displayMode() << "module" << this;
+                m_pendingLayout.valid = false;
+                return;
+            }
+            replayPendingLayout();
+        });
+        return;
+    }
+    if (m_postTransitionRelayoutRequested && m_model->displayMode() == EXTEND_MODE) {
+        m_postTransitionRelayoutRequested = false;
+        const QMap<QString, QPoint> positions = computeExtendLayout();
+        if (positions.isEmpty())
+            return;
+        m_pendingLayout.valid = true;
+        m_pendingLayout.displayMode = m_model->displayMode();
+        m_pendingLayout.positions = positions;
+        m_pendingLayout.reason = QStringLiteral("extend-relayout");
+        QStringList summary;
+        for (auto it = positions.cbegin(); it != positions.cend(); ++it)
+            summary << QStringLiteral("%1=(%2,%3)").arg(it.key()).arg(it.value().x()).arg(it.value().y());
+        qInfo() << "schedule post-transition relayout for EXTEND"
+                << "positions" << summary << "module" << this;
+        QTimer::singleShot(0, q_ptr, [this]() {
+            if (m_model->switching()) {
+                qInfo() << "extend post-transition relayout deferred: switching re-entered, module" << this;
+                return;
+            }
+            replayPendingLayout();
+        });
+    }
+}
+
+void DisplayModulePrivate::replayPendingLayout()
+{
+    if (!m_pendingLayout.valid)
+        return;
+    const auto positions = m_pendingLayout.positions;
+    const auto reason = m_pendingLayout.reason;
+    const auto recordedMode = m_pendingLayout.displayMode;
+    m_pendingLayout.valid = false;
+    if (m_model->switching()) {
+        qInfo() << "skip replay pending layout during switching reason" << reason << "module" << this;
+        m_pendingLayout.valid = true;
+        return;
+    }
+    if (recordedMode != m_model->displayMode()) {
+        qInfo() << "skip replay pending layout: displayMode changed"
+                << "recorded" << recordedMode << "current" << m_model->displayMode()
+                << "reason" << reason << "module" << this;
+        return;
+    }
+    QHash<Monitor *, QPair<int, int>> monitorPosition;
+    const auto monitors = m_model->monitorList();
+    QStringList missing;
+    for (auto *monitor : monitors) {
+        if (!positions.contains(monitor->name()))
+            continue;
+        if (!monitor->enable()) {
+            missing << QStringLiteral("%1(disabled)").arg(monitor->name());
+            continue;
+        }
+        const QPoint pos = positions.value(monitor->name());
+        monitorPosition.insert(monitor, QPair<int, int>(pos.x(), pos.y()));
+    }
+    for (auto it = positions.cbegin(); it != positions.cend(); ++it) {
+        bool found = false;
+        for (auto *monitor : monitors) {
+            if (monitor->name() == it.key()) {
+                found = true;
+                break;
+            }
+        }
+        if (!found)
+            missing << it.key();
+    }
+    if (!missing.isEmpty())
+        qInfo() << "replay pending layout missing/disabled outputs" << missing << "module" << this;
+    if (monitorPosition.isEmpty()) {
+        qInfo() << "skip replay pending layout: no valid monitors reason" << reason << "module" << this;
+        return;
+    }
+    bool same = true;
+    QStringList currentSummary;
+    for (auto it = monitorPosition.cbegin(); it != monitorPosition.cend(); ++it) {
+        currentSummary << QStringLiteral("%1=(%2,%3)").arg(it.key()->name())
+                              .arg(it.key()->x()).arg(it.key()->y());
+        if (it.key()->x() != it.value().first || it.key()->y() != it.value().second)
+            same = false;
+    }
+    if (same) {
+        qInfo() << "skip replay pending layout: positions already up to date" << currentSummary
+                << "reason" << reason << "module" << this;
+        return;
+    }
+    QStringList summary;
+    for (auto it = monitorPosition.cbegin(); it != monitorPosition.cend(); ++it)
+        summary << QStringLiteral("%1=(%2,%3)").arg(it.key()->name())
+                       .arg(it.value().first).arg(it.value().second);
+    qInfo() << "replay pending layout reason" << reason
+            << "current" << currentSummary << "target" << summary
+            << "module" << this;
+    m_worker->setMonitorPosition(monitorPosition);
+}
+
 
 void DisplayModulePrivate::flushPendingPublishes()
 {
@@ -536,7 +722,12 @@ void DisplayModulePrivate::setScreenPosition(const QList<ScreenData *> &screensD
                        .arg(it.value().first).arg(it.value().second);
     }
     qInfo() << "setMonitorPosition trigger: setScreenPosition,"
-            << "items" << screensData.size() << summary << "module" << this;
+            << "items" << screensData.size() << summary
+            << "switching" << m_model->switching() << "module" << this;
+    if (m_model->switching()) {
+        recordPendingLayout(screensData, QStringLiteral("setScreenPosition"));
+        return;
+    }
     m_worker->setMonitorPosition(positions);
 }
 
@@ -595,6 +786,13 @@ void DisplayModulePrivate::updateScale(DccScreen *item)
     delete concatScreen;
 
     auto monitorPosition = buildMonitorPosition(tmpListItems);
+    if (m_model->switching()) {
+        qInfo() << "updateScale during switching: record pending layout item" << item->name()
+                << "entries" << monitorPosition.size() << "module" << this;
+        recordPendingLayout(tmpListItems, QStringLiteral("updateScale"));
+        qDeleteAll(tmpListItems);
+        return;
+    }
     m_worker->updateMonitorPosition(monitorPosition);
     qDeleteAll(tmpListItems);
     if (WQt::Utils::isTreeland()) {
@@ -950,10 +1148,6 @@ void DisplayModule::executemultiScreenAlgo(QList<QObject *> listItems, QObject *
 
 void DisplayModule::applySettings(QList<QObject *> listItems, qreal scale)
 {
-    if (switching()) {
-        qInfo() << "transition write ignored" << "applySettings" << "module" << this;
-        return;
-    }
     QList<ScreenData *> tmpListItems;
     for (auto obj : listItems) {
         QQuickItem *tmpObj = dynamic_cast<QQuickItem *>(obj);
@@ -963,6 +1157,13 @@ void DisplayModule::applySettings(QList<QObject *> listItems, qreal scale)
         }
     }
     Q_D(DisplayModule);
+    if (switching()) {
+        qInfo() << "transition write deferred" << "applySettings" << "items" << tmpListItems.size()
+                << "scale" << scale << "module" << this;
+        d->recordPendingLayout(tmpListItems, QStringLiteral("applySettings"));
+        qDeleteAll(tmpListItems);
+        return;
+    }
     qInfo() << "applySettings from QML, items" << tmpListItems.size()
             << "scale" << scale << "module" << this;
     d->setScreenPosition(tmpListItems);
@@ -980,8 +1181,6 @@ void DisplayModule::applyChanged()
     if (!tmpPw || d_ptrDisplayModule->m_model->displayMode() != EXTEND_MODE) {
         return;
     }
-    // Fix BUG-345219: Adjust position to keep displays adjacent when resolution changes, without reordering
-    // Sort by current x-coordinate to preserve user-adjusted order
     QList<ScreenData *> tmpListItems;
     for (auto obj : virtualScreens()) {
         if (obj) {
@@ -993,16 +1192,22 @@ void DisplayModule::applyChanged()
         qDeleteAll(tmpListItems);
         return;
     }
-    // Sort by x-coordinate to preserve user-adjusted order
     std::sort(tmpListItems.begin(), tmpListItems.end(), [](const ScreenData *item1, const ScreenData *item2) {
         return item1->rect().x() < item2->rect().x();
     });
-    // Arrange from left to right, keeping displays adjacent
     int currentX = 0;
     for (auto item : tmpListItems) {
         qreal dx = currentX - item->rect().x();
         item->moveBy(dx, 0);
         currentX += static_cast<int>(item->rect().width());
+    }
+    if (d->m_model->switching()) {
+        qInfo() << "applyChanged during switching: record pending layout sender"
+                << (tmpPw ? tmpPw->name() : QStringLiteral("<null>"))
+                << "screens" << tmpListItems.size() << "module" << this;
+        d->recordPendingLayout(tmpListItems, QStringLiteral("applyChanged"));
+        qDeleteAll(tmpListItems);
+        return;
     }
     qInfo() << "applyChanged rearranged" << tmpListItems.size()
             << "screens, sender" << (tmpPw ? tmpPw->name() : QStringLiteral("<null>"))
