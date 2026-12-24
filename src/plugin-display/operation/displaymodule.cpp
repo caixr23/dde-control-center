@@ -28,6 +28,11 @@
 namespace dccV25 {
 static const QString DEFAULT_TIME_FORMAT = "hh:mm";
 
+static inline qint64 layoutEpochMs()
+{
+    return QDateTime::currentMSecsSinceEpoch();
+}
+
 DisplayModulePrivate::DisplayModulePrivate(DisplayModule *parent)
     : q_ptr(parent)
     , m_primary(nullptr)
@@ -89,9 +94,16 @@ void DisplayModulePrivate::init()
         updateDisplayMode();
     });
     q_ptr->connect(m_model, &DisplayModel::switchingChanged, q_ptr, [this](bool switching) {
-        qInfo() << "switching changed" << switching << "module" << this;
+        qInfo() << "switching changed" << switching
+                << "displayMode" << m_model->displayMode()
+                << "epochMs" << layoutEpochMs()
+                << "module" << this;
         if (!switching) {
+            qInfo() << "switching false begin flushPendingPublishes epochMs" << layoutEpochMs()
+                    << "module" << this;
             flushPendingPublishes();
+            qInfo() << "switching false end flushPendingPublishes epochMs" << layoutEpochMs()
+                    << "module" << this;
             schedulePostTransitionRelayout();
         }
         Q_EMIT q_ptr->switchingChanged();
@@ -181,7 +193,8 @@ void DisplayModulePrivate::recordPendingLayout(const QList<ScreenData *> &screen
     for (auto it = m_pendingLayout.positions.cbegin(); it != m_pendingLayout.positions.cend(); ++it) {
         summary << QStringLiteral("%1=(%2,%3)").arg(it.key()).arg(it.value().x()).arg(it.value().y());
     }
-    qInfo() << "record pending layout during transition reason" << reason
+    qInfo() << "record pending layout during transition epochMs" << layoutEpochMs()
+            << "reason" << reason
             << "displayMode" << m_pendingLayout.displayMode
             << "positions" << summary << "module" << this;
 }
@@ -254,7 +267,7 @@ void DisplayModulePrivate::schedulePostTransitionRelayout()
         QStringList summary;
         for (auto it = positions.cbegin(); it != positions.cend(); ++it)
             summary << QStringLiteral("%1=(%2,%3)").arg(it.key()).arg(it.value().x()).arg(it.value().y());
-        qInfo() << "schedule post-transition relayout for EXTEND"
+        qInfo() << "schedule post-transition relayout for EXTEND epochMs" << layoutEpochMs()
                 << "positions" << summary << "module" << this;
         QTimer::singleShot(0, q_ptr, [this]() {
             if (m_model->switching()) {
@@ -324,7 +337,8 @@ void DisplayModulePrivate::replayPendingLayout()
             same = false;
     }
     if (same) {
-        qInfo() << "skip replay pending layout: positions already up to date" << currentSummary
+        qInfo() << "skip replay pending layout: positions already up to date epochMs" << layoutEpochMs()
+            << currentSummary
                 << "reason" << reason << "module" << this;
         return;
     }
@@ -332,7 +346,8 @@ void DisplayModulePrivate::replayPendingLayout()
     for (auto it = monitorPosition.cbegin(); it != monitorPosition.cend(); ++it)
         summary << QStringLiteral("%1=(%2,%3)").arg(it.key()->name())
                        .arg(it.value().first).arg(it.value().second);
-    qInfo() << "replay pending layout reason" << reason
+    qInfo() << "replay pending layout epochMs" << layoutEpochMs()
+            << "reason" << reason
             << "current" << currentSummary << "target" << summary
             << "module" << this;
     m_worker->setMonitorPosition(monitorPosition);
@@ -502,6 +517,8 @@ void DisplayModulePrivate::updateVirtualScreens()
                 << "displayMode" << m_displayMode
                 << "modeChanging" << m_model->monitorModeChanging()
                 << "module" << this;
+        qInfo() << "publish virtualScreensChanged epochMs" << layoutEpochMs()
+                << "count" << m_virtualScreens.size() << "module" << this;
         Q_EMIT q_ptr->virtualScreensChanged();
     }
     updateScreensFormRect();
@@ -618,6 +635,8 @@ void DisplayModulePrivate::updateDisplayMode()
 
     if (displayMode != m_displayMode) {
         m_displayMode = displayMode;
+        qInfo() << "publish displayModeChanged epochMs" << layoutEpochMs()
+                << "mode" << m_displayMode << "module" << this;
         qInfo() << "publish displayModeChanged mode" << m_displayMode
                 << "modeChanging" << m_model->monitorModeChanging()
                 << "module" << this;

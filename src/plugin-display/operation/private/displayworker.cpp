@@ -32,6 +32,11 @@
 
 Q_LOGGING_CATEGORY(DdcDisplayWorker, "dcc-display-worker")
 
+static inline qint64 transitionEpochMs()
+{
+    return QDateTime::currentMSecsSinceEpoch();
+}
+
 const QString DisplayInterface("org.deepin.dde.Display1");
 static const QString EyeProtectionConfig = "/usr/share/dde-wloutput-daemon/eyeprotection.xml";
 static const QString SysLiveWallpaperDir = "/usr/share/wallpapers/deepin-livewallpapers";
@@ -264,7 +269,7 @@ void DisplayWorker::switchMode(const int mode, const QString &name)
     m_model->setSwitching(true);
     m_transitionElapsed.restart();
     qCInfo(DdcDisplayWorker) << "transition timing start mode" << mode << "target" << name
-                              << "worker" << this;
+                              << "epochMs" << transitionEpochMs() << "worker" << this;
     qCInfo(DdcDisplayWorker) << "transition switching flag true worker" << this;
 
     qCInfo(DdcDisplayWorker) << "transition begin switchMode mode" << mode
@@ -333,6 +338,7 @@ void DisplayWorker::continueSwitchMode(int mode, const QString &name)
                              << "primary" << m_model->primary()
                              << "serial" << (m_outputMgr ? m_outputMgr->serial() : 0)
                              << "elapsedMs" << m_transitionElapsed.elapsed()
+                             << "epochMs" << transitionEpochMs()
                              << "worker" << this;
 
     auto updateDisplayModeFromCurrentState = [this]() {
@@ -384,6 +390,7 @@ void DisplayWorker::continueSwitchMode(int mode, const QString &name)
                                      << "cfgId" << opCfg->id()
                                      << "serial" << opCfg->serial()
                                      << "elapsedMs" << m_transitionElapsed.elapsed()
+                                     << "epochMs" << transitionEpochMs()
                                      << "worker" << this;
             if (createMergeGroup()) {
                 qCInfo(DdcDisplayWorker) << "transition merge group requested after apply succeeded"
@@ -481,6 +488,7 @@ void DisplayWorker::continueSwitchMode(int mode, const QString &name)
                                  << "cfgId" << opCfg->id()
                                  << "serial" << opCfg->serial()
                                  << "elapsedMs" << m_transitionElapsed.elapsed()
+                                 << "epochMs" << transitionEpochMs()
                                  << "worker" << this;
         QTimer::singleShot(200, this, [this]() {
             if (m_pendingSwitch.active && transitionFinalReady()) {
@@ -502,7 +510,9 @@ void DisplayWorker::continueSwitchMode(int mode, const QString &name)
         m_pendingSwitch.configId = opCfg->id();
         qCInfo(DdcDisplayWorker) << "transition apply canceled mode" << mode
                                  << "target" << name << "cfgId" << opCfg->id()
-                                 << "serial" << opCfg->serial() << "worker" << this;
+                                 << "serial" << opCfg->serial()
+                                 << "epochMs" << transitionEpochMs()
+                                 << "worker" << this;
     });
     opCfg->apply();
 }
@@ -903,6 +913,7 @@ void DisplayWorker::onGroupRemoved(const QString &name)
                                      << (m_outputMgr ? m_outputMgr->serial() : 0)
                                      << "startSerial" << m_pendingSwitch.startSerial
                                      << "elapsedMs" << m_transitionElapsed.elapsed()
+                                     << "epochMs" << transitionEpochMs()
                                      << "worker" << this;
             if (!m_pendingSwitch.applyStarted) {
                 const int mode = m_pendingSwitch.mode;
@@ -1019,6 +1030,7 @@ void DisplayWorker::onWlOutputManagerDone()
                              << "awaitingDone" << m_pendingSwitch.awaitingDone
                              << "startSerial" << m_pendingSwitch.startSerial
                              << "elapsedMs" << m_transitionElapsed.elapsed()
+                             << "epochMs" << transitionEpochMs()
                              << "worker" << this;
     onWlMonitorListChanged();
 
@@ -1047,6 +1059,7 @@ void DisplayWorker::onWlOutputManagerDone()
                                  << "serial" << serial
                                  << "applySerial" << m_pendingSwitch.applySerial
                                  << "elapsedMs" << m_transitionElapsed.elapsed()
+                                 << "epochMs" << transitionEpochMs()
                                  << "worker" << this;
         if (transitionFinalReady()) {
             commitTransition(QStringLiteral("final-done"));
@@ -1141,6 +1154,7 @@ void DisplayWorker::commitTransition(const QString &reason)
                              << "serial" << (m_outputMgr ? m_outputMgr->serial() : 0)
                              << "applySerial" << m_pendingSwitch.applySerial
                              << "elapsedMs" << m_transitionElapsed.elapsed()
+                             << "epochMs" << transitionEpochMs()
                              << "worker" << this;
     m_transitionTimer->stop();
     m_pendingSwitch = PendingSwitch {};
