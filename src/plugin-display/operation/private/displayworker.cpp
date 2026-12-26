@@ -32,6 +32,11 @@
 
 Q_LOGGING_CATEGORY(DdcDisplayWorker, "dcc-display-worker")
 
+static inline qint64 transitionEpochMs()
+{
+    return QDateTime::currentMSecsSinceEpoch();
+}
+
 const QString DisplayInterface("org.deepin.dde.Display1");
 static const QString EyeProtectionConfig = "/usr/share/dde-wloutput-daemon/eyeprotection.xml";
 static const QString SysLiveWallpaperDir = "/usr/share/wallpapers/deepin-livewallpapers";
@@ -81,11 +86,18 @@ DisplayWorker::DisplayWorker(DisplayModel *model, QObject *parent, bool isSync)
     connect(m_transitionTimer, &QTimer::timeout, this, [this]() {
         if (!m_pendingSwitch.active)
             return;
+        qCWarning(DdcDisplayWorker) << "transition timeout waiting dissolve/done, force apply mode"
+                                    << m_pendingSwitch.mode
+                                    << "target" << m_pendingSwitch.name
+                                    << "remainingGroups" << m_pendingSwitch.waitGroups
+                                    << "serial" << (m_outputMgr ? m_outputMgr->serial() : 0)
+                                    << "worker" << this;
         if (m_pendingSwitch.applySucceeded) {
             commitTransition(QStringLiteral("timeout"));
             return;
         }
         if (m_pendingSwitch.applyStarted) {
+            qCWarning(DdcDisplayWorker) << "transition timeout after apply started, waiting compositor";
             return;
         }
         continueSwitchMode(m_pendingSwitch.mode, m_pendingSwitch.name);
@@ -153,6 +165,8 @@ void DisplayWorker::initTreeland()
     // 这些扩展通过 Qt Wayland 平台插件已有的 wl_registry 绑定，
     // 控制中心不再自建 registry
     m_outputMgr = WQt::OutputManager::instance();
+    qCInfo(DdcDisplayWorker) << "display plugin OutputManager instance this" << m_outputMgr
+                             << "worker" << this;
     connect(m_outputMgr, &WQt::OutputManager::activeChanged, this, &DisplayWorker::onOutputManagerActive);
 
     m_treelandOutputMgr = new WQt::TreeLandOutputManager(this);
@@ -253,12 +267,39 @@ void DisplayWorker::switchMode(const int mode, const QString &name)
         return;
     }
     m_model->setSwitching(true);
+    m_transitionElapsed.restart();
+    qCInfo(DdcDisplayWorker) << "transition timing start mode" << mode << "target" << name
+                              << "epochMs" << transitionEpochMs() << "worker" << this;
+    qCInfo(DdcDisplayWorker) << "transition switching flag true worker" << this;
+
+    qCInfo(DdcDisplayWorker) << "transition begin switchMode mode" << mode
+                             << "target" << name
+                             << "groups" << (m_outputGroupMgr ? m_outputGroupMgr->groups().keys() : QStringList())
+                             << "displayMode" << m_model->displayMode()
+                             << "primary" << m_model->primary()
+                             << "serial" << (m_outputMgr ? m_outputMgr->serial() : 0)
+                             << "worker" << this;
+    for (auto it(m_wl_monitors.cbegin()); it != m_wl_monitors.cend(); ++it) {
+        qCInfo(DdcDisplayWorker) << "  before switch:" << it.key()->name()
+                                 << "pos" << it.key()->x() << it.key()->y()
+                                 << "size" << it.key()->w() << "x" << it.key()->h()
+                                 << "enabled" << it.key()->enable()
+                                 << "rotate" << it.key()->rotate()
+                                 << "scale" << it.key()->scale()
+                                 << "head" << it.value();
+    }
 
     const QStringList groups = m_outputGroupMgr ? m_outputGroupMgr->groups().keys() : QStringList();
     if (!groups.isEmpty()) {
+        qCInfo(DdcDisplayWorker) << "scheme2 dissolve groups then apply immediately, groups" << groups
+                                 << "elapsedMs" << m_transitionElapsed.elapsed()
+                                 << "worker" << this;
         const auto currentGroups = m_outputGroupMgr->groups();
         for (auto it = currentGroups.cbegin(); it != currentGroups.cend(); ++it) {
             auto *group = it.value();
+            qCInfo(DdcDisplayWorker) << "  scheme2 dissolve group" << group->name()
+                                     << "source" << group->sourceUuid()
+                                     << "mirrors" << group->mirrorUuids();
             group->dissolve();
         }
     }
@@ -268,6 +309,10 @@ void DisplayWorker::switchMode(const int mode, const QString &name)
 void DisplayWorker::continueSwitchMode(int mode, const QString &name)
 {
     m_transitionTimer->stop();
+    qCInfo(DdcDisplayWorker) << "transition apply reset pending active" << m_pendingSwitch.active
+                             << "awaitingDone" << m_pendingSwitch.awaitingDone
+                             << "waitGroups" << m_pendingSwitch.waitGroups
+                             << "worker" << this;
     m_pendingSwitch = PendingSwitch {};
     m_pendingSwitch.active = true;
     m_pendingSwitch.applyStarted = true;
@@ -277,6 +322,15 @@ void DisplayWorker::continueSwitchMode(int mode, const QString &name)
     m_pendingSwitch.startSerial = m_outputMgr ? m_outputMgr->serial() : 0;
     m_model->setSwitching(true);
     m_transitionTimer->start();
+    qCInfo(DdcDisplayWorker) << "transition apply begin mode" << mode
+                             << "target" << name
+                             << "groups" << (m_outputGroupMgr ? m_outputGroupMgr->groups().keys() : QStringList())
+                             << "displayMode" << m_model->displayMode()
+                             << "primary" << m_model->primary()
+                             << "serial" << (m_outputMgr ? m_outputMgr->serial() : 0)
+                             << "elapsedMs" << m_transitionElapsed.elapsed()
+                             << "epochMs" << transitionEpochMs()
+                             << "worker" << this;
 
     auto updateDisplayModeFromCurrentState = [this]() {
         updateOutputGroups();
@@ -321,20 +375,41 @@ void DisplayWorker::continueSwitchMode(int mode, const QString &name)
         connect(opCfg, &WQt::OutputConfiguration::succeeded, this, [this, mode, name, opCfg]() {
             m_pendingSwitch.applySucceeded = true;
             m_pendingSwitch.applySerial = opCfg->serial();
-            if (!createMergeGroup()) {
+            m_pendingSwitch.configId = opCfg->id();
+            qCInfo(DdcDisplayWorker) << "transition apply succeeded mode" << mode
+                                     << "target" << name
+                                     << "cfgId" << opCfg->id()
+                                     << "serial" << opCfg->serial()
+                                     << "elapsedMs" << m_transitionElapsed.elapsed()
+                                     << "epochMs" << transitionEpochMs()
+                                     << "worker" << this;
+            if (createMergeGroup()) {
+                qCInfo(DdcDisplayWorker) << "transition merge group requested after apply succeeded"
+                                         << "cfgId" << opCfg->id() << "worker" << this;
+            } else {
                 m_pendingMerge = true;
+                qCInfo(DdcDisplayWorker) << "transition merge group deferred (uuid missing)"
+                                         << "cfgId" << opCfg->id() << "worker" << this;
             }
         });
         connect(opCfg, &WQt::OutputConfiguration::succeeded, opCfg, &QObject::deleteLater);
         connect(opCfg, &WQt::OutputConfiguration::failed, this, [this, mode, name, opCfg]() {
             m_pendingSwitch.applySucceeded = true;
             m_pendingSwitch.applySerial = opCfg->serial();
+            m_pendingSwitch.configId = opCfg->id();
+            qCInfo(DdcDisplayWorker) << "transition apply failed mode" << mode
+                                     << "target" << name << "cfgId" << opCfg->id()
+                                     << "serial" << opCfg->serial() << "worker" << this;
             updateOutputGroups();
             updateTreelandDisplayMode();
         });
         connect(opCfg, &WQt::OutputConfiguration::canceled, this, [this, mode, name, opCfg]() {
             m_pendingSwitch.applySucceeded = true;
             m_pendingSwitch.applySerial = opCfg->serial();
+            m_pendingSwitch.configId = opCfg->id();
+            qCInfo(DdcDisplayWorker) << "transition apply canceled mode" << mode
+                                     << "target" << name << "cfgId" << opCfg->id()
+                                     << "serial" << opCfg->serial() << "worker" << this;
             updateOutputGroups();
             updateTreelandDisplayMode();
         });
@@ -398,6 +473,14 @@ void DisplayWorker::continueSwitchMode(int mode, const QString &name)
     connect(opCfg, &WQt::OutputConfiguration::succeeded, this, [this, mode, name, opCfg]() {
         m_pendingSwitch.applySucceeded = true;
         m_pendingSwitch.applySerial = opCfg->serial();
+        m_pendingSwitch.configId = opCfg->id();
+        qCInfo(DdcDisplayWorker) << "transition apply succeeded mode" << mode
+                                 << "target" << name
+                                 << "cfgId" << opCfg->id()
+                                 << "serial" << opCfg->serial()
+                                 << "elapsedMs" << m_transitionElapsed.elapsed()
+                                 << "epochMs" << transitionEpochMs()
+                                 << "worker" << this;
         QTimer::singleShot(200, this, [this]() {
             if (m_pendingSwitch.active && transitionFinalReady()) {
                 commitTransition(QStringLiteral("apply-succeeded"));
@@ -407,10 +490,20 @@ void DisplayWorker::continueSwitchMode(int mode, const QString &name)
     connect(opCfg, &WQt::OutputConfiguration::failed, this, [this, mode, name, opCfg]() {
         m_pendingSwitch.applySucceeded = true;
         m_pendingSwitch.applySerial = opCfg->serial();
+        m_pendingSwitch.configId = opCfg->id();
+        qCInfo(DdcDisplayWorker) << "transition apply failed mode" << mode
+                                 << "target" << name << "cfgId" << opCfg->id()
+                                 << "serial" << opCfg->serial() << "worker" << this;
     });
     connect(opCfg, &WQt::OutputConfiguration::canceled, this, [this, mode, name, opCfg]() {
         m_pendingSwitch.applySucceeded = true;
         m_pendingSwitch.applySerial = opCfg->serial();
+        m_pendingSwitch.configId = opCfg->id();
+        qCInfo(DdcDisplayWorker) << "transition apply canceled mode" << mode
+                                 << "target" << name << "cfgId" << opCfg->id()
+                                 << "serial" << opCfg->serial()
+                                 << "epochMs" << transitionEpochMs()
+                                 << "worker" << this;
     });
     opCfg->apply();
 }
@@ -490,15 +583,26 @@ void DisplayWorker::ensureWallpaperContext(QScreen *screen)
 {
     if (!screen || !m_wallpaperMgr || !m_wallpaperMgr->isActive())
         return;
-    if (m_pendingSwitch.active || m_model->switching())
+    if (m_pendingSwitch.active || m_model->switching()) {
+        qCInfo(DdcDisplayWorker) << "skipping get_treeland_wallpaper during transition"
+                                 << screen->name() << "worker" << this;
         return;
+    }
 
     auto *output = m_screen_outputs.value(screen);
     if (!output)
         return;
-    if (!WQt::Utils::isOutputAlive(output))
+    if (!WQt::Utils::isOutputAlive(output)) {
+        qCInfo(DdcDisplayWorker) << "skipping get_treeland_wallpaper for dead output"
+                                 << screen->name() << "output" << output
+                                 << "worker" << this;
         return;
+    }
 
+    qCInfo(DdcDisplayWorker) << "ensureWallpaperContext" << screen->name()
+                             << "screen" << screen << "output" << output
+                             << "outputId" << wl_proxy_get_id(reinterpret_cast<struct wl_proxy *>(output))
+                             << "worker" << this;
     auto *wp = m_wallpaperMgr->getWallpaper(output);
     if (!wp)
         return;
@@ -585,6 +689,7 @@ void DisplayWorker::updateOutputGroups()
 bool DisplayWorker::createMergeGroup()
 {
     if (!m_outputGroupMgr || !m_uuidHeadMgr) {
+        qCInfo(DdcDisplayWorker) << "createMergeGroup: no group manager or uuid manager";
         return false;
     }
 
@@ -596,8 +701,8 @@ bool DisplayWorker::createMergeGroup()
     for (auto it(m_wl_monitors.cbegin()); it != m_wl_monitors.cend(); ++it) {
         const QString uuid = m_uuidHeadMgr->uuidForHead(it.value()->get());
         if (uuid.isEmpty()) {
-            qCDebug(DdcDisplayWorker) << "Cannot create merge group: uuid not resolved for"
-                                      << it.key()->name();
+            qCWarning(DdcDisplayWorker) << "Cannot create merge group: uuid not resolved for"
+                                        << it.key()->name();
             return false;
         }
         if (it.key()->name() == m_model->primary()) {
@@ -612,9 +717,17 @@ bool DisplayWorker::createMergeGroup()
         return false;
     }
 
+    qCInfo(DdcDisplayWorker) << "createMergeGroup requesting group. source" << sourceUuid
+                             << "mirrors" << mirrorUuids
+                             << "primary" << m_model->primary()
+                             << "existing groups" << m_outputGroupMgr->groups().keys();
     auto *group = m_outputGroupMgr->createGroup(sourceUuid);
-    if (!group)
+    if (!group) {
+        qCWarning(DdcDisplayWorker) << "createMergeGroup: createGroup returned null for" << sourceUuid;
         return false;
+    }
+    qCInfo(DdcDisplayWorker) << "createMergeGroup created group handle" << group
+                             << "for source" << sourceUuid;
 
     // After initial state is received, add mirror outputs and commit.
     connect(group, &WQt::OutputGroup::initialStateDone, this, [group, mirrorUuids]() {
@@ -629,6 +742,7 @@ bool DisplayWorker::createMergeGroup()
 
 void DisplayWorker::updateTreelandDisplayMode()
 {
+    QStringList groupSummary;
     if (m_outputGroupMgr) {
         // Copy mode is engaged whenever a group folds at least two outputs: a
         // source plus one or more mirrors. The group must still have a live
@@ -641,7 +755,11 @@ void DisplayWorker::updateTreelandDisplayMode()
         for (auto *group : groups) {
             const int screenCount = group->mirrorUuids().size()
                 + (group->sourceUuid().isEmpty() ? 0 : 1);
+            groupSummary << QStringLiteral("%1%2/%3").arg(group->name())
+                                .arg(group->sourceUuid()).arg(group->mirrorUuids().join(','));
             if (screenCount >= 2 && !uuidToMonitorName(group->sourceUuid()).isEmpty()) {
+                qCInfo(DdcDisplayWorker) << "display mode => MERGE, groups" << groupSummary
+                                         << "source resolves" << uuidToMonitorName(group->sourceUuid());
                 m_model->setDisplayMode(MERGE_MODE);
                 return;
             }
@@ -649,12 +767,19 @@ void DisplayWorker::updateTreelandDisplayMode()
     }
 
     int enabledCount = 0;
+    QStringList enabledNames;
     for (auto *monitor : m_model->monitorList()) {
-        if (monitor->enable())
+        if (monitor->enable()) {
             ++enabledCount;
+            enabledNames << monitor->name();
+        }
     }
 
-    m_model->setDisplayMode(enabledCount == 1 && m_model->monitorList().size() > 1 ? SINGLE_MODE : EXTEND_MODE);
+    const int mode = enabledCount == 1 && m_model->monitorList().size() > 1 ? SINGLE_MODE : EXTEND_MODE;
+    qCInfo(DdcDisplayWorker) << "display mode =>" << (mode == SINGLE_MODE ? "SINGLE" : "EXTEND")
+                             << "enabled" << enabledNames << "of" << m_model->monitorList().size()
+                             << "groups" << groupSummary;
+    m_model->setDisplayMode(mode);
 }
 
 void DisplayWorker::onBrightnessChanged(WQt::ColorControl *colorControl, double brightness)
@@ -703,6 +828,9 @@ void DisplayWorker::onGetScreenScalesFinished(QDBusPendingCallWatcher *w)
 
 void DisplayWorker::onOutputManagerActive()
 {
+    qCInfo(DdcDisplayWorker) << "output manager active" << (m_outputMgr && m_outputMgr->isActive())
+                             << "mgr" << m_outputMgr
+                             << "worker" << this;
     if (!m_outputMgr || !m_outputMgr->isActive()) {
         // The wlr-output-management global just went inactive (compositor
         // crash / restart). OutputManager has already destroyed its own heads
@@ -759,10 +887,20 @@ void DisplayWorker::onGroupAdded(const QString &name)
 
 void DisplayWorker::onGroupRemoved(const QString &name)
 {
+    qCInfo(DdcDisplayWorker) << "transition group removed" << name
+                             << "pending" << m_pendingSwitch.active
+                             << "remaining" << m_pendingSwitch.waitGroups
+                             << "worker" << this;
     if (m_pendingSwitch.active) {
         m_pendingSwitch.waitGroups.removeAll(name);
         if (m_pendingSwitch.waitGroups.isEmpty()) {
             m_pendingSwitch.awaitingDone = true;
+            qCInfo(DdcDisplayWorker) << "transition groups dissolved, apply now serial"
+                                     << (m_outputMgr ? m_outputMgr->serial() : 0)
+                                     << "startSerial" << m_pendingSwitch.startSerial
+                                     << "elapsedMs" << m_transitionElapsed.elapsed()
+                                     << "epochMs" << transitionEpochMs()
+                                     << "worker" << this;
             if (!m_pendingSwitch.applyStarted) {
                 const int mode = m_pendingSwitch.mode;
                 const QString name = m_pendingSwitch.name;
@@ -780,6 +918,7 @@ void DisplayWorker::onGroupRemoved(const QString &name)
     // state/done event still has to discard the controls of the old layout.
     onOutputGroupsChanged();
 }
+
 
 void DisplayWorker::onOutputGroupsChanged()
 {
@@ -802,6 +941,7 @@ void DisplayWorker::onOutputGroupsChanged()
 
     if (m_pendingSwitch.active && m_pendingSwitch.mode == MERGE_MODE
         && m_pendingSwitch.applySucceeded && m_pendingSwitch.groupReady) {
+        qCInfo(DdcDisplayWorker) << "transition merge group ready, commit worker" << this;
         commitTransition(QStringLiteral("group-ready"));
     }
 }
@@ -869,12 +1009,42 @@ void DisplayWorker::onWallpaperManagerActive()
 void DisplayWorker::onWlOutputManagerDone()
 {
     const uint32_t serial = m_outputMgr ? m_outputMgr->serial() : 0;
+    qCInfo(DdcDisplayWorker) << "transition batch done serial" << serial
+                             << "pending" << m_pendingSwitch.active
+                             << "awaitingDone" << m_pendingSwitch.awaitingDone
+                             << "startSerial" << m_pendingSwitch.startSerial
+                             << "elapsedMs" << m_transitionElapsed.elapsed()
+                             << "epochMs" << transitionEpochMs()
+                             << "worker" << this;
     onWlMonitorListChanged();
 
     updateTreelandDisplayMode();
     updatePrimaryOutput();
 
+    // Full snapshot after each compositor state batch: compare with
+    // `wlr-randr` (position, size, refresh rate, rotation, scale, enabled).
+    for (auto *monitor : m_model->monitorList()) {
+        qCInfo(DdcDisplayWorker) << "output snapshot" << monitor->name()
+                                 << "pos" << monitor->x() << monitor->y()
+                                 << "size" << monitor->w() << "x" << monitor->h()
+                                 << "mode" << monitor->currentMode().width() << "x"
+                                 << monitor->currentMode().height() << "@"
+                                 << monitor->currentMode().rate()
+                                 << "rotate" << monitor->rotate()
+                                 << "scale" << monitor->scale()
+                                 << "enabled" << monitor->enable()
+                                 << "primary" << (monitor->name() == m_model->primary())
+                                 << "serial" << serial;
+    }
+
     if (m_pendingSwitch.active && m_pendingSwitch.applySucceeded) {
+        qCInfo(DdcDisplayWorker) << "transition final batch check mode" << m_pendingSwitch.mode
+                                 << "groupReady" << m_pendingSwitch.groupReady
+                                 << "serial" << serial
+                                 << "applySerial" << m_pendingSwitch.applySerial
+                                 << "elapsedMs" << m_transitionElapsed.elapsed()
+                                 << "epochMs" << transitionEpochMs()
+                                 << "worker" << this;
         if (transitionFinalReady()) {
             commitTransition(QStringLiteral("final-done"));
             return;
@@ -885,6 +1055,11 @@ void DisplayWorker::onWlOutputManagerDone()
         && serial != m_pendingSwitch.startSerial) {
         const int mode = m_pendingSwitch.mode;
         const QString name = m_pendingSwitch.name;
+        qCInfo(DdcDisplayWorker) << "transition groups dissolved and output done serial" << serial
+                                 << "startSerial" << m_pendingSwitch.startSerial
+                                 << "apply mode" << mode << "target" << name
+                                 << "elapsedMs" << m_transitionElapsed.elapsed()
+                                 << "worker" << this;
         continueSwitchMode(mode, name);
     }
 }
@@ -957,15 +1132,23 @@ bool DisplayWorker::transitionFinalReady() const
 
 void DisplayWorker::commitTransition(const QString &reason)
 {
-    Q_UNUSED(reason);
+    qCInfo(DdcDisplayWorker) << "transition commit reason" << reason
+                             << "mode" << m_pendingSwitch.mode
+                             << "target" << m_pendingSwitch.name
+                             << "serial" << (m_outputMgr ? m_outputMgr->serial() : 0)
+                             << "applySerial" << m_pendingSwitch.applySerial
+                             << "elapsedMs" << m_transitionElapsed.elapsed()
+                             << "epochMs" << transitionEpochMs()
+                             << "worker" << this;
     m_transitionTimer->stop();
     m_pendingSwitch = PendingSwitch {};
     m_model->setSwitching(false);
     QTimer::singleShot(3000, this, [this]() {
         if (m_pendingSwitch.active || m_model->switching())
             return;
-        for (auto *screen : QGuiApplication::screens())
+        for (auto *screen : QGuiApplication::screens()) {
             ensureWallpaperContext(screen);
+        }
     });
 }
 
@@ -1072,8 +1255,13 @@ constexpr static int dccRotate2wl(int dccRotate)
 void DisplayWorker::setMonitorRotate(Monitor *mon, const quint16 rotate)
 {
     if (m_pendingSwitch.active) {
+        qCInfo(DdcDisplayWorker) << "transition write ignored setMonitorRotate worker" << this;
         return;
     }
+    qCInfo(DdcDisplayWorker) << "setMonitorRotate begin monitor" << (mon ? mon->name() : QString())
+                             << "rotate" << rotate
+                             << "displayMode" << m_model->displayMode()
+                             << "worker" << this;
     m_model->setmodeChanging(true);
     if (WQt::Utils::isTreeland()) {
         auto *opCfg = m_outputMgr ? m_outputMgr->createConfiguration() : nullptr;
@@ -1087,6 +1275,8 @@ void DisplayWorker::setMonitorRotate(Monitor *mon, const quint16 rotate)
             }
             auto *cfgHead = opCfg->enableHead(it.value());
             if (it.key() == mon) {
+                qCInfo(DdcDisplayWorker) << "setMonitorRotate setTransform head" << it.key()->name()
+                                         << "rotate" << rotate;
                 cfgHead->setTransform(dccRotate2wl(rotate));
             }
         }
@@ -1107,6 +1297,7 @@ void DisplayWorker::setMonitorRotate(Monitor *mon, const quint16 rotate)
 void DisplayWorker::setPrimary(const QString &name)
 {
     if (m_pendingSwitch.active) {
+        qCInfo(DdcDisplayWorker) << "transition write ignored setPrimary worker" << this;
         return;
     }
     if (WQt::Utils::isTreeland()) {
@@ -1141,6 +1332,7 @@ void DisplayWorker::setPrimary(const QString &name)
 void DisplayWorker::setMonitorEnable(Monitor *monitor, const bool enable)
 {
     if (m_pendingSwitch.active) {
+        qCInfo(DdcDisplayWorker) << "transition write ignored setMonitorEnable worker" << this;
         return;
     }
     if (WQt::Utils::isTreeland()) {
@@ -1181,6 +1373,7 @@ void DisplayWorker::setMonitorEnable(Monitor *monitor, const bool enable)
 void DisplayWorker::applyChanges()
 {
     if (m_pendingSwitch.active) {
+        qCInfo(DdcDisplayWorker) << "transition write ignored applyChanges worker" << this;
         return;
     }
     if (WQt::Utils::isTreeland()) {
@@ -1403,8 +1596,13 @@ void DisplayWorker::resetBackup()
 void DisplayWorker::setMonitorResolution(Monitor *mon, const int mode)
 {
     if (m_pendingSwitch.active) {
+        qCInfo(DdcDisplayWorker) << "transition write ignored setMonitorResolution worker" << this;
         return;
     }
+    qCInfo(DdcDisplayWorker) << "setMonitorResolution begin monitor" << (mon ? mon->name() : QString())
+                             << "modeId" << mode
+                             << "displayMode" << m_model->displayMode()
+                             << "worker" << this;
     m_model->setmodeChanging(true);
     if (WQt::Utils::isTreeland()) {
         auto *opCfg = m_outputMgr ? m_outputMgr->createConfiguration() : nullptr;
@@ -1414,6 +1612,10 @@ void DisplayWorker::setMonitorResolution(Monitor *mon, const int mode)
         }
 
         auto res = mon->getResolutionById(mode);
+        qCInfo(DdcDisplayWorker) << "setMonitorResolution resolved monitor" << mon->name()
+                                 << "width" << (res.has_value() ? res.value().width() : -1)
+                                 << "height" << (res.has_value() ? res.value().height() : -1)
+                                 << "rate" << (res.has_value() ? res.value().rate() : -1.0);
         if (!res.has_value()) {
             qCWarning(DdcDisplayWorker) << "setMonitorResolution: invalid mode id" << mode;
             opCfg->deleteLater();
@@ -1468,6 +1670,8 @@ void DisplayWorker::setMonitorBrightness(Monitor *mon, const double brightness)
     if (!mon || !qIsFinite(brightness))
         return;
     const double boundedBrightness = qBound(m_model->minimumBrightnessScale(), brightness, 1.0);
+    qCInfo(DdcDisplayWorker) << "setMonitorBrightness monitor" << mon->name()
+                             << "brightness" << brightness << "bounded" << boundedBrightness;
     if (WQt::Utils::isTreeland()) {
 #if GAMMA_SUPPORT
         auto *gammaEffect = m_wl_gammaEffects->value(mon);
@@ -1482,10 +1686,13 @@ void DisplayWorker::setMonitorBrightness(Monitor *mon, const double brightness)
             // Keep the request: it is replayed once the control reports ready.
             // Committing on an object that never reported a live value would
             // make the compositor assert: it has no server-side resource.
+            qCInfo(DdcDisplayWorker) << "setMonitorBrightness deferred: control not ready monitor" << mon->name();
             m_pendingBrightness.insert(mon, boundedBrightness);
             return;
         }
         m_pendingBrightness.remove(mon);
+        qCInfo(DdcDisplayWorker) << "setMonitorBrightness apply monitor" << mon->name()
+                                 << "value" << (boundedBrightness * 100.0);
         ctxIt.value().control->setBrightness(boundedBrightness * 100.0);
 #endif
     } else {
@@ -1496,6 +1703,9 @@ void DisplayWorker::setMonitorBrightness(Monitor *mon, const double brightness)
 void DisplayWorker::updateMonitorPosition(const QHash<Monitor *, QPair<int, int>> &monitorPosition)
 {
     for (auto it(monitorPosition.cbegin()); it != monitorPosition.cend(); ++it) {
+        qCInfo(DdcDisplayWorker) << "updateMonitorPosition" << it.key()->name()
+                                 << "from" << it.key()->x() << it.key()->y()
+                                 << "to" << it.value().first << it.value().second;
         it.key()->setX(it.value().first);
         it.key()->setY(it.value().second);
     }
@@ -1504,15 +1714,21 @@ void DisplayWorker::updateMonitorPosition(const QHash<Monitor *, QPair<int, int>
 void DisplayWorker::setMonitorPosition(const QHash<Monitor *, QPair<int, int>> monitorPosition)
 {
     if (m_pendingSwitch.active) {
+        qCInfo(DdcDisplayWorker) << "transition write ignored setMonitorPosition worker" << this;
         return;
     }
     if (WQt::Utils::isTreeland()) {
         auto *opCfg = m_outputMgr ? m_outputMgr->createConfiguration() : nullptr;
         if (!opCfg) {
+            qCWarning(DdcDisplayWorker) << "setMonitorPosition: no output configuration";
             return;
         }
         for (auto it(monitorPosition.cbegin()); it != monitorPosition.cend(); ++it) {
             auto *head = m_wl_monitors.value(it.key());
+            qCInfo(DdcDisplayWorker) << "setMonitorPosition" << it.key()->name()
+                                     << "pos" << it.value().first << it.value().second
+                                     << "enabled" << it.key()->enable()
+                                     << "head" << head;
             Q_ASSERT(head);
             if (!it.key()->enable()) {
                 opCfg->disableHead(head);
@@ -1583,6 +1799,10 @@ void DisplayWorker::setIndividualScaling(Monitor *m, const double scaling)
         return;
     }
 
+    qCInfo(DdcDisplayWorker) << "setIndividualScaling begin monitor" << m->name()
+                             << "scaling" << scaling
+                             << "displayMode" << m_model->displayMode()
+                             << "worker" << this;
     if (WQt::Utils::isTreeland()) {
         auto *opCfg = m_outputMgr ? m_outputMgr->createConfiguration() : nullptr;
         if (!opCfg) {
@@ -1764,6 +1984,18 @@ void DisplayWorker::wlMonitorAdded(WQt::OutputHead *head)
         case WQt::OutputHead::CurrentMode: {
             auto *rawMode = head->property(WQt::OutputHead::CurrentMode).value<WQt::OutputMode *>();
             Resolution currentRes = createResolutionFromMode(rawMode);
+            qCInfo(DdcDisplayWorker) << "head" << mon->name() << "currentMode event"
+                                     << "rawMode" << rawMode
+                                     << "modes" << head->property(WQt::OutputHead::Modes)
+                                                     .value<QList<WQt::OutputMode *>>().size()
+                                     << "modeSize" << (rawMode ? rawMode->size() : QSize())
+                                     << "modeRefresh" << (rawMode ? rawMode->refreshRate() : 0)
+                                     << "res" << currentRes.width() << "x" << currentRes.height()
+                                     << "@" << currentRes.rate()
+                                     << "oldW/H" << mon->w() << mon->h()
+                                     << "EMPTY!" << (currentRes.id() == 0)
+                                     << "serial" << (m_outputMgr ? m_outputMgr->serial() : 0)
+                                     << "head" << head;
             if (currentRes.id() != 0) {
                 mon->setCurrentMode(currentRes);
                 mon->setW(currentRes.width());
@@ -1779,18 +2011,31 @@ void DisplayWorker::wlMonitorAdded(WQt::OutputHead *head)
         }
         case WQt::OutputHead::Position: {
             const QPoint pos = head->property(WQt::OutputHead::Position).toPoint();
+            qCInfo(DdcDisplayWorker) << "head" << mon->name() << "position event" << pos
+                                     << "old" << mon->x() << mon->y()
+                                     << "serial" << (m_outputMgr ? m_outputMgr->serial() : 0)
+                                     << "head" << head;
             mon->setX(pos.x());
             mon->setY(pos.y());
             break;
         }
         case WQt::OutputHead::Transform:
             mon->setRotate(wlRotate2dcc(head->property(WQt::OutputHead::Transform).toInt()));
+            qCInfo(DdcDisplayWorker) << "head" << mon->name() << "rotate" << mon->rotate()
+                                     << "serial" << (m_outputMgr ? m_outputMgr->serial() : 0)
+                                     << "head" << head;
             break;
         case WQt::OutputHead::Scale:
             mon->setScale(head->property(WQt::OutputHead::Scale).toFloat());
+            qCInfo(DdcDisplayWorker) << "head" << mon->name() << "scale" << mon->scale()
+                                     << "serial" << (m_outputMgr ? m_outputMgr->serial() : 0)
+                                     << "head" << head;
             break;
         case WQt::OutputHead::Enabled:
             mon->setMonitorEnable(head->property(WQt::OutputHead::Enabled).toBool());
+            qCInfo(DdcDisplayWorker) << "head" << mon->name() << "enabled" << mon->enable()
+                                     << "serial" << (m_outputMgr ? m_outputMgr->serial() : 0)
+                                     << "head" << head;
             updateTreelandDisplayMode();
             // Re-enabling may outlive a terminal invalid_output control.
             if (mon->enable()) {
@@ -1860,6 +2105,21 @@ void DisplayWorker::wlMonitorAdded(WQt::OutputHead *head)
     m_model->monitorAdded(mon);
     m_wl_monitors.insert(mon, head);
     updateControl();
+
+    qCInfo(DdcDisplayWorker) << "head added" << mon->name()
+                             << "head" << head
+                             << "pos" << head->property(WQt::OutputHead::Position).toPoint()
+                             << "size" << head->property(WQt::OutputHead::CurrentMode).value<WQt::OutputMode *>()
+                             << "monRect" << mon->x() << mon->y() << mon->w() << mon->h()
+                             << "mode" << mon->currentMode().width() << "x" << mon->currentMode().height()
+                             << "@" << mon->currentMode().rate()
+                             << "best" << mon->bestMode().width() << "x" << mon->bestMode().height()
+                             << "@" << mon->bestMode().rate()
+                             << "rotate" << mon->rotate()
+                             << "scale" << mon->scale()
+                             << "enabled" << mon->enable()
+                             << "mm" << mon->mmWidth() << "x" << mon->mmHeight()
+                             << "serial" << (m_outputMgr ? m_outputMgr->serial() : 0);
 
 #if GAMMA_SUPPORT
     auto *gammaMgr = m_reg->gammaControlManager();
@@ -1985,8 +2245,17 @@ void DisplayWorker::screenAdded(QScreen *screen)
 
     m_screen_outputs.insert(screen, output);
 
-    if (!m_pendingSwitch.active && !m_model->switching())
+    qCInfo(DdcDisplayWorker) << "screenAdded" << screen->name()
+                             << "screen" << screen
+                             << "output" << output
+                             << "outputId" << wl_proxy_get_id(reinterpret_cast<struct wl_proxy *>(output))
+                             << "worker" << this;
+    if (!m_pendingSwitch.active && !m_model->switching()) {
         ensureWallpaperContext(screen);
+    } else {
+        qCInfo(DdcDisplayWorker) << "defer ensureWallpaperContext during transition" << screen->name()
+                                 << "worker" << this;
+    }
     updateControl();
 }
 
@@ -1996,6 +2265,12 @@ void DisplayWorker::screenRemoved(QScreen *screen)
     if (!output)
         return;
 
+    qCInfo(DdcDisplayWorker) << "screenRemoved" << screen->name()
+                             << "screen" << screen
+                             << "output" << output
+                             << "outputId" << wl_proxy_get_id(reinterpret_cast<struct wl_proxy *>(output))
+                             << "alive" << WQt::Utils::isOutputAlive(output)
+                             << "worker" << this;
     // Control contexts are cleaned up in wlMonitorRemoved(); wallpaper uses
     // wl_output addressing and must be released before Qt destroys the proxy.
     if (m_wallpaperMgr)
@@ -2118,6 +2393,9 @@ void DisplayWorker::markControlReady(Monitor *monitor, WQt::ColorControl *contro
 
 void DisplayWorker::onUuidChanged()
 {
+    qCInfo(DdcDisplayWorker) << "uuidChanged pendingMerge" << m_pendingMerge
+                             << "pendingPrimary" << m_pendingPrimaryName
+                             << "worker" << this;
     updateControl();
     // The initial primary output can arrive before the head UUIDs.
     updatePrimaryOutput();
@@ -2129,6 +2407,7 @@ void DisplayWorker::onUuidChanged()
     // retry it now that a new uuid has been received.
     bool merged = false;
     if (m_pendingMerge) {
+        qCInfo(DdcDisplayWorker) << "uuidChanged: retrying pending merge";
         if (createMergeGroup()) {
             m_pendingMerge = false;
             merged = true;
@@ -2220,6 +2499,7 @@ void DisplayWorker::setTouchScreenAssociation(const QString &monitor, const QStr
 void DisplayWorker::setMonitorResolutionBySize(Monitor *mon, const int width, const int height)
 {
     if (m_pendingSwitch.active) {
+        qCInfo(DdcDisplayWorker) << "transition write ignored setMonitorResolutionBySize worker" << this;
         return;
     }
     m_model->setmodeChanging(true);

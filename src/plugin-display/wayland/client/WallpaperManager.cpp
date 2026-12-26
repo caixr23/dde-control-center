@@ -12,23 +12,41 @@
 
 // ── WQt::Wallpaper ───────────────────────────────────────────────────
 
+static inline quintptr proxyId(const void *obj)
+{
+    return obj ? static_cast<quintptr>(wl_proxy_get_id(
+                       reinterpret_cast<struct wl_proxy *>(const_cast<void *>(obj))))
+               : 0;
+}
+
 WQt::Wallpaper::Wallpaper(struct ::treeland_wallpaper_v1 *object, wl_output *output, QObject *parent)
     : QObject(parent)
     , QtWayland::treeland_wallpaper_v1(object)
     , mOutput(output)
 {
+    qCInfo(DccWayQt) << "Wallpaper constructed this" << this
+                     << "objId" << proxyId(object)
+                     << "output" << output << "outputId" << proxyId(output);
 }
 
 WQt::Wallpaper::~Wallpaper()
 {
+    const bool alive = WQt::Utils::isOutputAlive(mOutput);
+    qCInfo(DccWayQt) << "Wallpaper destroyed this" << this
+                     << "objId" << proxyId(object())
+                     << "output" << mOutput << "outputId" << proxyId(mOutput)
+                     << "alive" << alive
+                     << "initialized" << isInitialized();
     if (!isInitialized())
         return;
-    if (WQt::Utils::isOutputAlive(mOutput)) {
+    if (alive) {
+        qCInfo(DccWayQt) << "Wallpaper destructor sending destroy objId" << proxyId(object());
         QtWayland::treeland_wallpaper_v1::destroy();
     } else {
         // The wl_output is already gone, so the compositor invalidated this
         // object together with it. Sending destroy() would make the
         // wallpaper manager raise "Invalid output resource" (fatal).
+        qCInfo(DccWayQt) << "Wallpaper destructor dropping dead output proxy without destroy objId" << proxyId(object());
         wl_proxy_destroy(reinterpret_cast<struct wl_proxy *>(object()));
     }
 }
@@ -55,7 +73,8 @@ uint32_t WQt::Wallpaper::sourceType() const
 
 void WQt::Wallpaper::treeland_wallpaper_v1_changed(uint32_t role, uint32_t sourceType, const QString &fileSource)
 {
-    qCInfo(DccWayQt) << "Wallpaper changed:" << mOutput << "role:" << role << "sourceType:" << sourceType << fileSource;
+    qCInfo(DccWayQt) << "Wallpaper changed:" << mOutput << "objId" << proxyId(object())
+                     << "role:" << role << "sourceType:" << sourceType << fileSource;
     mSourceType = sourceType;
     mFileSource = fileSource;
     Q_EMIT changed(mFileSource, mSourceType, role);
@@ -63,7 +82,8 @@ void WQt::Wallpaper::treeland_wallpaper_v1_changed(uint32_t role, uint32_t sourc
 
 void WQt::Wallpaper::treeland_wallpaper_v1_failed(const QString &source, uint32_t error)
 {
-    qCWarning(DccWayQt) << "Wallpaper failed:" << source << "error:" << error;
+    qCWarning(DccWayQt) << "Wallpaper failed:" << source << "error:" << error
+                        << "objId" << proxyId(object());
     Q_EMIT failed(source, error);
 }
 
@@ -73,6 +93,7 @@ WQt::WallpaperManager::WallpaperManager(QObject *parent)
     : QWaylandClientExtensionTemplate<WQt::WallpaperManager>(1)
 {
     setParent(parent);
+    qCInfo(DccWayQt) << "WallpaperManager created this" << this;
 }
 
 WQt::WallpaperManager::~WallpaperManager()
@@ -102,11 +123,20 @@ WQt::Wallpaper *WQt::WallpaperManager::getWallpaper(wl_output *output)
         return nullptr;
     }
 
+    qCInfo(DccWayQt) << "getWallpaper this" << this << "output" << output
+                     << "outputId" << proxyId(output)
+                     << "mgrId" << proxyId(object())
+                     << "alive" << WQt::Utils::isOutputAlive(output);
     auto *obj = QtWayland::treeland_wallpaper_manager_v1::get_treeland_wallpaper(output, nullptr);
+    qCInfo(DccWayQt) << "getWallpaper requested new_id obj" << obj
+                     << "objId" << proxyId(obj) << "for outputId" << proxyId(output);
     if (!obj)
         return nullptr;
 
     auto *wallpaper = new WQt::Wallpaper(obj, output, this);
+    qCInfo(DccWayQt) << "getWallpaper created wallpaper" << wallpaper
+                     << "obj" << obj << "output" << output
+                     << "this" << this;
     connect(wallpaper, &QObject::destroyed, this, [this, key]() {
         mWallpapers.remove(key);
     });
@@ -127,6 +157,11 @@ void WQt::WallpaperManager::removeWallpaper(wl_output *output)
 
     // The compositor already dropped the wl_output global, so the context is
     // destroyed here rather than through the destroyed() hook above.
+    qCInfo(DccWayQt) << "removeWallpaper this" << this << "output" << output
+                     << "outputId" << proxyId(output)
+                     << "alive" << WQt::Utils::isOutputAlive(output)
+                     << "wallpaper" << wallpaper
+                     << "wpObjId" << (wallpaper ? proxyId(wallpaper->object()) : 0);
     disconnect(wallpaper, &QObject::destroyed, this, nullptr);
     wallpaper->deleteLater();
 }

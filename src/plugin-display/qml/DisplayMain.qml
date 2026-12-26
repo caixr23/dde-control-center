@@ -205,6 +205,8 @@ DccObject {
                             var otherItem = monitorRepeater.itemAt(i)
                             listItems.push(otherItem)
                         }
+                        console.log("applySettings trigger, item count", listItems.length,
+                                    "scale", monitorsGround.scale)
                         dccData.applySettings(listItems, monitorsGround.scale)
                         monitorControl.effective = false
                     }
@@ -224,13 +226,21 @@ DccObject {
                         onPositionChanged: monitorRepeater.positionChangedItem(this)
                         onReleased: monitorRepeater.releasedItem(this)
                         onUpdatePosition: {
+                            console.log("QML onUpdatePosition enter epochMs", Date.now(),
+                                        "screen", screen.name, "switching", dccData.switching,
+                                        "displayMode", dccData.displayMode)
                             if (dccData.switching) {
+                                console.log("ScreenItem updatePosition skipped while switching", screen.name)
                                 return
                             }
                             x = screen.x * scale + translationX
                             y = screen.y * scale + translationY
                             width = screen.width * scale
                             height = screen.height * scale
+                            console.log("QML ScreenItem updatePosition epochMs", Date.now(), screen.name,
+                                        "model", screen.x, screen.y, screen.width, screen.height,
+                                        "item", x, y, width, height,
+                                        "scale", scale, "translation", translationX, translationY)
                             monitorRepeater.adjustAll()
                         }
                     }
@@ -274,6 +284,7 @@ DccObject {
                     }
                     function adjustAll() {
                         if (dccData.switching) {
+                            console.log("QML adjustAll skipped while switching epochMs", Date.now())
                             return
                         }
                         if (monitorRepeater.count === 0 || monitorsGround.scale === 0 || monitorsGround.width === 0 || monitorsGround.height === 0) {
@@ -319,6 +330,11 @@ DccObject {
                         var gScale = xScale < yScale ? xScale : yScale
                         let tX = (monitorsGround.width - (gx2 - gx) * gScale) * 0.5
                         let tY = (monitorsGround.height - (gy2 - gy) * gScale) * 0.5 // +((gy2-gy)*0.1)*gScale
+                        console.log("QML adjustAll epochMs", Date.now(), "count", monitorRepeater.count,
+                                    "bounds", gx, gy, gx2, gy2,
+                                    "gScale", gScale, "tX", tX, "tY", tY,
+                                    "oldScale", monitorsGround.scale,
+                                    "oldTranslation", monitorsGround.translationX, monitorsGround.translationY)
                         for (var j = 0; j < monitorRepeater.count; j++) {
                             let item = monitorRepeater.itemAt(j)
                             item.x = ((item.x - monitorsGround.translationX) / monitorsGround.scale - gx) * gScale + tX
@@ -329,6 +345,16 @@ DccObject {
                         monitorsGround.scale = gScale
                         monitorsGround.translationX = tX - gx * gScale
                         monitorsGround.translationY = tY - gy * gScale
+                        console.log("QML adjustAll done epochMs", Date.now(),
+                                    "translation", monitorsGround.translationX,
+                                    monitorsGround.translationY)
+                        for (var k = 0; k < monitorRepeater.count; k++) {
+                            let it = monitorRepeater.itemAt(k)
+                            console.log("schematic item", k, "screen", it.screen ? it.screen.name : "?",
+                                        "itemRect", it.x, it.y, it.width, it.height,
+                                        "modelRect", it.screen ? it.screen.x : -1, it.screen ? it.screen.y : -1,
+                                        it.screen ? it.screen.width : -1, it.screen ? it.screen.height : -1)
+                        }
                     }
                 }
             }
@@ -447,6 +473,8 @@ DccObject {
                 model: getModeModel(dccData.screens)
                 currentIndex: indexOfMode(dccData.displayMode)
                 onActivated: {
+                    console.log("QML mode combo activated epochMs", Date.now(),
+                                "value", currentValue, "current", dccData.displayMode)
                     if (dccData.displayMode !== currentValue) {
                         dccData.displayMode = currentValue
                     }

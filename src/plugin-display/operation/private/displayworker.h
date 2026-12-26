@@ -12,6 +12,7 @@
 #include <QHash>
 #include <QMap>
 #include <QObject>
+#include <QElapsedTimer>
 #include <QPointer>
 #include <QStringList>
 #include <QTimer>
@@ -223,8 +224,10 @@ private:
         QStringList waitGroups;
         uint32_t startSerial = 0;
         uint32_t applySerial = 0;
+        quint32 configId = 0;
     };
     PendingSwitch m_pendingSwitch;
+    QElapsedTimer m_transitionElapsed;
     QTimer *m_transitionTimer { nullptr };
     // Brightness requested while the monitor had no usable control; replayed
     // as soon as the compositor reports the output as live.
